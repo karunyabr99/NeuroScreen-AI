@@ -22,7 +22,7 @@ class ResearchAssessment(Base):
     assessor_role = Column(String(60), nullable=False) # "Caregiver / Parent", "Teacher / Special Educator", "Qualified Professional"
     assessment_date = Column(DateTime, default=datetime.utcnow, nullable=False)
     protocol_version = Column(String(50), default="NS-DATA-COLL-v1.0", nullable=False)
-    ethics_approval_ref = Column(String(100), default="IRB-NS-2026-ETHICS-04", nullable=False)
+    ethics_approval_ref = Column(String(100), default=None, nullable=True)
     
     # Governance & Synthetic Segregation
     is_synthetic = Column(Boolean, default=False, nullable=False, index=True)

@@ -14,8 +14,12 @@ export interface Patient {
   ethics_approval_ref?: string;
   protocol_version?: string;
   consent_date?: string;
+  consent_granted_by?: string;
+  consent_version?: string;
   consent_withdrawn_at?: string;
   assessor_id?: string;
+  clinic_id?: string;
+  legal_hold?: boolean;
 
   created_at: string;
   updated_at: string;
@@ -216,6 +220,45 @@ export interface DatasetOverview {
   label_distribution: Record<string, number>;
   data_quality_warnings: string[];
   dataset_version: string;
+}
+
+export interface LandmarkPointOverlay {
+  index: number;
+  x: number;
+  y: number;
+  z?: number;
+  visibility?: number;
+  presence?: number;
+}
+
+export interface LandmarkOverlaysPayload {
+  image_width: number;
+  image_height: number;
+  pose_points: LandmarkPointOverlay[];
+  pose_connections: [number, number][];
+  hands: Array<{
+    hand_index: number;
+    handedness: string;
+    confidence?: number | null;
+    landmarks: LandmarkPointOverlay[];
+  }>;
+  hand_connections: [number, number][];
+  left_eye_contour: LandmarkPointOverlay[];
+  right_eye_contour: LandmarkPointOverlay[];
+  left_iris_points: LandmarkPointOverlay[];
+  right_iris_points: LandmarkPointOverlay[];
+  left_iris_centre?: { x: number; y: number; z?: number } | null;
+  right_iris_centre?: { x: number; y: number; z?: number } | null;
+  persons: Array<{
+    label: string;
+    confidence: number;
+    bbox_normalized: [number, number, number, number];
+  }>;
+  objects: Array<{
+    label: string;
+    confidence: number;
+    bbox_normalized: [number, number, number, number];
+  }>;
 }
 
 export interface MediaAnalysisResult {
@@ -466,5 +509,79 @@ export interface ResearchPredictionResponse {
     summary_narrative: string;
   };
   raw_inputs?: Record<string, any>;
+}
+
+export interface ModelAuditItem {
+  model_key: string;
+  model_name: string;
+  scope: string;
+  is_trained: boolean;
+  is_calibrated: boolean;
+  checkpoint_found: boolean;
+  training_dataset: string;
+  target_definition_warning: string;
+  external_validation: string;
+  uses_visual_cv_features: boolean;
+  eligible_for_screening_support: boolean;
+  eligibility_status: string;
+  age_window_months?: number[] | null;
+}
+
+export interface CombinedQuestionnaireResponse {
+  session_id: string;
+  patient_id: string;
+  age_months: number;
+  age_eligibility_status: string;
+  qchat_total_score: number;
+  qchat_positive_threshold: number;
+  qchat_threshold_exceeded: boolean | null;
+  scoring_interpretation: string;
+  model_used: string;
+  model_eligible_and_run: boolean;
+  predicted_probability: number | null;
+  is_calibrated: boolean;
+  risk_tier: string;
+  confidence_interval?: { lower: number; upper: number } | null;
+  status_message: string;
+  explanation: Record<string, any>;
+  mandatory_disclaimer: string;
+}
+
+export interface CombinedScreeningReport {
+  report_generated_at: string;
+  combined_autism_probability_computed: boolean;
+  diagnosis_issued: boolean;
+  visual_and_questionnaire_kept_separate: boolean;
+  mandatory_disclaimer: string;
+  child_profile_and_age_eligibility: Record<string, any>;
+  photo_observations: Record<string, any>;
+  video_observations: Record<string, any>;
+  live_camera_observations: Record<string, any>;
+  pose_and_hand_measurements: Record<string, any>;
+  eye_gaze_and_head_motion_measurements: Record<string, any>;
+  temporal_movement_features: Record<string, any>;
+  developmental_questionnaire_results: Record<string, any>;
+  eligible_ml_model_output_and_explanation: Record<string, any>;
+  missing_data_and_uncertainty: Record<string, any>;
+  professional_follow_up_information: Record<string, any>;
+}
+
+export interface LiveFrameProbeResponse {
+  status: string;
+  data_quality_score: number;
+  quality_metrics: {
+    laplacian_variance_sharpness?: number;
+    sharpness_rating?: string;
+    mean_luminance?: number;
+    lighting_status?: string;
+    resolution_width?: number;
+    resolution_height?: number;
+  };
+  movement_and_pose: Record<string, any>;
+  gesture_and_actions: Record<string, any>;
+  gaze_measurements: Record<string, any>;
+  landmark_overlays: LandmarkOverlaysPayload;
+  missing_observations: string[];
+  ethical_safeguards: Record<string, any>;
 }
 

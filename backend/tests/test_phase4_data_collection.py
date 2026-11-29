@@ -82,6 +82,7 @@ def test_participant_registration_and_consent_status():
         "age_months": 32,
         "biological_sex": "female",
         "referral_source": "Autism Assessment Center",
+        "is_synthetic": True,
         "consent_status": "pending",
         "ethics_approval_ref": "IRB-NS-2026-ETHICS-04"
     }, headers=headers)
@@ -177,7 +178,7 @@ def test_multi_informant_assessment_submission_and_caveats():
         "age_months": 30,
         "biological_sex": "female",
         "referral_source": "Early Intervention Unit",
-        "consent_status": "granted"
+        "is_synthetic": True
     }, headers=headers)
     p_id = p_resp.json()["id"]
 
@@ -312,7 +313,8 @@ def test_research_report_pdf_generation():
         "age_months": 28,
         "biological_sex": "male",
         "referral_source": "PDF Test Clinic",
-        "consent_status": "granted"
+        "consent_status": "granted",
+        "is_synthetic": True
     }, headers=admin_headers)
     p_id = p_resp.json()["id"]
 

@@ -3,10 +3,16 @@ import json
 import shutil
 from pathlib import Path
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, UploadFile, File, BackgroundTasks, HTTPException, Query, status
+from fastapi import APIRouter, UploadFile, File, BackgroundTasks, HTTPException, Query, status, Depends
 
+from app.api.deps import require_roles, PUBLIC_SESSION_ROLE
 from ml_engine.data_loader import DatasetLoader
 from ml_engine.leakage_audit import LeakageAuditor
+from ml_engine.phase6_validation import (
+    QUARANTINED_CLINICAL_TRAINING_DATASETS,
+    EXTERNAL_VALIDATION_ONLY_DATASETS,
+    assert_clinical_dataset_allowed,
+)
 from ml_engine.train_research_models import execute_full_training
 from ml_engine.prediction_service import ResearchPredictionService
 from ml_engine.model_registry import ResearchModelRegistry
@@ -18,6 +24,9 @@ from app.schemas.research_ml import (
 )
 
 router = APIRouter()
+
+STAFF_ROLES = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+SESSION_OR_STAFF = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 
 BASE_DIR = Path(__file__).resolve().parents[5]
 DATASETS_DIR = BASE_DIR / "ml_engine" / "datasets"
@@ -35,7 +44,7 @@ _training_state: Dict[str, Any] = {
 }
 
 
-@router.post("/upload-dataset", summary="Upload research autism screening CSV dataset")
+@router.post("/upload-dataset", summary="Upload research autism screening CSV dataset", dependencies=[STAFF_ROLES])
 async def upload_dataset(file: UploadFile = File(...)):
     """
     Upload a CSV dataset (e.g. Kaggle Autism Screening Data for Toddlers)
@@ -74,7 +83,7 @@ async def upload_dataset(file: UploadFile = File(...)):
     }
 
 
-@router.get("/datasets", summary="List all available screening research datasets")
+@router.get("/datasets", summary="List all available screening research datasets", dependencies=[SESSION_OR_STAFF])
 def list_datasets():
     """
     Returns the list of available screening datasets in the ml_engine/datasets directory.
@@ -114,15 +123,15 @@ def list_datasets():
         "QCHAT_dataset2_mendeley.sav": {
             "title": "Polish Toddler Q-CHAT Cohort (SPSS .sav)",
             "source": "Mendeley Data DOI: 10.17632/tmpkt2mfkg.2 (SYNAPSIS Foundation)",
-            "cohort": "Toddlers (14–35 months)",
-            "description": "External clinical validation dataset with 252 records (135 ASD, 117 controls) with genuine clinical diagnoses.",
+            "cohort": "Toddlers (18–24 months)",
+            "description": "External clinical validation dataset with 252 records (135 ASD, 117 controls) with community-based clinical diagnoses (external validation only).",
             "is_default": False
         },
         "polish_toddler_qchat.sav": {
             "title": "Polish Toddler External Validation Dataset (.sav)",
             "source": "Mendeley Data DOI: 10.17632/tmpkt2mfkg.2",
-            "cohort": "Toddlers (14–35 months)",
-            "description": "External validation cohort used for independent out-of-distribution evaluation of research models.",
+            "cohort": "Toddlers (18–24 months)",
+            "description": "External validation cohort used strictly for independent out-of-distribution evaluation of research models.",
             "is_default": False
         }
     }
@@ -137,6 +146,8 @@ def list_datasets():
             if fn in seen:
                 continue
             seen.add(fn)
+            quarantined_reason = QUARANTINED_CLINICAL_TRAINING_DATASETS.get(fn)
+            external_only_reason = EXTERNAL_VALIDATION_ONLY_DATASETS.get(fn)
             meta = catalog.get(fn, {
                 "title": fn,
                 "source": "Local Upload / User Provided",
@@ -152,14 +163,17 @@ def list_datasets():
                 "description": meta["description"],
                 "file_size_bytes": p.stat().st_size,
                 "format": p.suffix.lower().replace('.', '').upper(),
-                "is_default": meta.get("is_default", False)
+                "is_default": meta.get("is_default", False),
+                "quarantined_for_clinical_training": bool(quarantined_reason),
+                "external_validation_only": bool(external_only_reason),
+                "usage_policy": quarantined_reason or external_only_reason or "Eligible research questionnaire benchmark (with Case_No/score leakage removal & group split)",
             })
 
     return {"datasets": datasets, "default_dataset": "toddler_autism_dataset_july_2018.csv"}
 
 
-@router.get("/preview-dataset", response_model=DatasetPreviewResponse, summary="Preview and audit screening dataset")
-@router.post("/preview-dataset", response_model=DatasetPreviewResponse, summary="Preview and audit screening dataset")
+@router.get("/preview-dataset", response_model=DatasetPreviewResponse, summary="Preview and audit screening dataset", dependencies=[SESSION_OR_STAFF])
+@router.post("/preview-dataset", response_model=DatasetPreviewResponse, summary="Preview and audit screening dataset", dependencies=[SESSION_OR_STAFF])
 def preview_dataset(dataset_name: Optional[str] = Query(None)):
     """
     Preview dataset schema, analyze missing values, detect duplicates, evaluate
@@ -215,7 +229,7 @@ def _run_background_training(dataset_path: Path):
         log_cb(f"Error during training: {str(e)}")
 
 
-@router.post("/train", summary="Train CatBoost, Random Forest, and LASSO Logistic Regression")
+@router.post("/train", summary="Train CatBoost, Random Forest, and LASSO Logistic Regression", dependencies=[STAFF_ROLES])
 def trigger_training(
     background_tasks: BackgroundTasks,
     payload: Optional[TrainModelsRequest] = None
@@ -234,6 +248,13 @@ def trigger_training(
 
     dataset_path = DEFAULT_DATASET
     if payload and payload.dataset_name:
+        try:
+            assert_clinical_dataset_allowed(payload.dataset_name, purpose="training")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            )
         candidate = DATASETS_DIR / payload.dataset_name
         if candidate.exists():
             dataset_path = candidate
@@ -272,7 +293,7 @@ def trigger_training(
             )
 
 
-@router.get("/training-status", summary="Check model training status and live logs")
+@router.get("/training-status", summary="Check model training status and live logs", dependencies=[SESSION_OR_STAFF])
 def get_training_status():
     """
     Returns current training status, progress, and logs.
@@ -286,7 +307,7 @@ def get_training_status():
     }
 
 
-@router.get("/models/comparison", summary="Side-by-side evaluation comparison across all 3 models")
+@router.get("/models/comparison", summary="Side-by-side evaluation comparison across all 3 models", dependencies=[SESSION_OR_STAFF])
 def get_model_comparison():
     """
     Returns side-by-side performance metrics, ROC curves, PR curves,
@@ -305,7 +326,7 @@ def get_model_comparison():
     return data
 
 
-@router.get("/models/{model_name}/explainability", summary="Model feature importance / SHAP explainer data")
+@router.get("/models/{model_name}/explainability", summary="Model feature importance / SHAP explainer data", dependencies=[SESSION_OR_STAFF])
 def get_model_explainability(model_name: str):
     """
     Returns global explainability data (SHAP for CatBoost, Gini for RF, coefficients for LASSO).
@@ -350,7 +371,7 @@ def get_model_explainability(model_name: str):
         )
 
 
-@router.post("/predict", response_model=ChildPredictionResponse, summary="Run screening prediction on child profile")
+@router.post("/predict", response_model=ChildPredictionResponse, summary="Run screening prediction on child profile", dependencies=[SESSION_OR_STAFF])
 def predict_child(payload: ChildPredictionRequest):
     """
     Execute child screening prediction with strict age gating:

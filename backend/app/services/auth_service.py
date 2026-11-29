@@ -25,6 +25,7 @@ class AuthService:
             hashed_password=get_password_hash(user_in.password),
             full_name=user_in.full_name,
             role=user_in.role,
+            clinic_id=(getattr(user_in, "clinic_id", None) or "CLINIC-DEFAULT").strip(),
             is_active=True
         )
         db.add(user)
@@ -34,14 +35,14 @@ class AuthService:
 
     @staticmethod
     def seed_default_users(db: Session) -> None:
-        """Seeds default accounts for Administrator, Assessor, and Researcher personas."""
+        """Seeds default accounts for Administrator, Assessor, and Researcher personas in non-production environments."""
         defaults = [
-            ("admin@neuroscreen.ai", "Admin@12345", "System Administrator", "Administrator"),
-            ("assessor@neuroscreen.ai", "Assessor@12345", "Clinical Screening Specialist", "Assessor"),
-            ("researcher@neuroscreen.ai", "Researcher@12345", "Neurodevelopmental Researcher", "Researcher")
+            ("admin@neuroscreen.ai", "Admin@12345", "System Administrator", "Administrator", "CLINIC-DEFAULT"),
+            ("assessor@neuroscreen.ai", "Assessor@12345", "Clinical Screening Specialist", "Assessor", "CLINIC-DEFAULT"),
+            ("researcher@neuroscreen.ai", "Researcher@12345", "Neurodevelopmental Researcher", "Researcher", "CLINIC-DEFAULT")
         ]
 
-        for email, pwd, name, role in defaults:
+        for email, pwd, name, role, clinic_id in defaults:
             existing = AuthService.get_by_email(db, email)
             if not existing:
                 user = User(
@@ -49,6 +50,7 @@ class AuthService:
                     hashed_password=get_password_hash(pwd),
                     full_name=name,
                     role=role,
+                    clinic_id=clinic_id,
                     is_active=True
                 )
                 db.add(user)

@@ -1,8 +1,16 @@
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Any, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_roles
+from app.api.deps import (
+    get_db,
+    require_roles,
+    enforce_patient_access,
+    enforce_patient_not_withdrawn,
+    resolve_clinic_scope,
+    PUBLIC_SESSION_ROLE,
+)
+from app.models.patient import Patient
 from app.schemas.patient import PatientCreate, PatientUpdate, PatientResponse
 from app.services.patient_service import PatientService
 from app.models.user import User
@@ -13,7 +21,7 @@ router = APIRouter()
     "/",
     response_model=PatientResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register New Patient Intake (Administrator & Assessor Only)"
+    summary="Register New Patient Intake (Authorized Staff or Private Browser Session)"
 )
 @router.post(
     "",
@@ -24,14 +32,27 @@ router = APIRouter()
 def create_patient(
     payload: PatientCreate,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", PUBLIC_SESSION_ROLE]))
 ):
-    return PatientService.create_patient(db, payload)
+    role = getattr(current_user, "role", None)
+    if role == PUBLIC_SESSION_ROLE:
+        payload.assessor_id = current_user.session_namespace
+        payload.clinic_id = f"SESSION:{current_user.session_namespace}"
+    elif role == "Assessor":
+        # Assessors are strictly bound to their assigned clinic/site and own user ID
+        payload.clinic_id = getattr(current_user, "clinic_id", "CLINIC-DEFAULT")
+        payload.assessor_id = str(getattr(current_user, "id", "assessor"))
+    else:
+        payload.clinic_id = payload.clinic_id or getattr(current_user, "clinic_id", "CLINIC-DEFAULT")
+        payload.assessor_id = payload.assessor_id or str(getattr(current_user, "id", "administrator"))
+
+    actor = f"{getattr(current_user, 'email', 'user')} ({role})"
+    return PatientService.create_patient(db, payload, actor=actor)
 
 @router.get(
     "/",
     response_model=List[PatientResponse],
-    summary="List Registered Patients (Administrator, Assessor & Researcher)"
+    summary="List Registered Patients (Scoped by Role / Clinic / Private Session)"
 )
 @router.get(
     "",
@@ -41,41 +62,68 @@ def create_patient(
 def list_patients(
     skip: int = 0,
     limit: int = 100,
+    clinic_id: Optional[str] = Query(default=None, description="Optional clinic filter (Administrator only)"),
+    include_withdrawn: bool = Query(default=False, description="Administrator-only filter to include withdrawn records"),
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
-    return PatientService.list_patients(db, skip=skip, limit=limit)
+    role = getattr(current_user, "role", None)
+    if role == PUBLIC_SESSION_ROLE:
+        return (
+            db.query(Patient)
+            .filter(
+                Patient.assessor_id == current_user.session_namespace,
+                Patient.consent_status != "withdrawn",
+            )
+            .order_by(Patient.created_at.desc())
+            .offset(skip)
+            .limit(limit)
+            .all()
+        )
+    effective_clinic = resolve_clinic_scope(current_user, clinic_id)
+    effective_withdrawn = bool(include_withdrawn and role == "Administrator")
+    return PatientService.list_patients(
+        db,
+        skip=skip,
+        limit=limit,
+        clinic_id=effective_clinic,
+        include_withdrawn=effective_withdrawn,
+    )
 
 @router.get(
     "/{patient_id}",
     response_model=PatientResponse,
-    summary="Get Patient Intake Details (Administrator, Assessor & Researcher)"
+    summary="Get Patient Intake Details (Authorized Staff or Session Owner)"
 )
 def get_patient(
     patient_id: str,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     patient = PatientService.get_patient(db, patient_id)
     if not patient:
-        # Generic error preventing internal details exposure
         raise HTTPException(status_code=404, detail="Patient record not found.")
+    enforce_patient_access(current_user, patient)
+    enforce_patient_not_withdrawn(patient)
     return patient
 
 @router.put(
     "/{patient_id}",
     response_model=PatientResponse,
-    summary="Update Patient Demographics (Administrator & Assessor Only)"
+    summary="Update Patient Demographics (Authorized Staff or Session Owner)"
 )
 def update_patient(
     patient_id: str,
     payload: PatientUpdate,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", PUBLIC_SESSION_ROLE]))
 ):
-    patient = PatientService.update_patient(db, patient_id, payload)
-    if not patient:
+    existing = PatientService.get_patient(db, patient_id)
+    if not existing:
         raise HTTPException(status_code=404, detail="Patient record not found.")
+    enforce_patient_access(current_user, existing)
+    enforce_patient_not_withdrawn(existing)
+    patient = PatientService.update_patient(db, patient_id, payload)
     return patient
 
 @router.delete(
@@ -86,9 +134,10 @@ def update_patient(
 def delete_patient(
     patient_id: str,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator"]))
+    current_user: User = Depends(require_roles(["Administrator"]))
 ):
-    success = PatientService.delete_patient(db, patient_id)
+    actor = f"{current_user.email} ({current_user.role})"
+    success = PatientService.delete_patient(db, patient_id, actor=actor)
     if not success:
         raise HTTPException(status_code=404, detail="Patient record not found.")
     return None

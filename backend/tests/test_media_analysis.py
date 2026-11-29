@@ -185,11 +185,26 @@ def test_media_upload_requires_authentication():
 # --------------------------------------------------------------------------
 
 def test_video_behavioral_analyzer_negative_constraints():
+    import cv2
+
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
-        f.write(create_test_video_bytes())
         temp_path = Path(f.name)
 
     try:
+        # Generate a real 3.5-second OpenCV MP4 clip (35 frames @ 10 FPS)
+        writer = cv2.VideoWriter(
+            str(temp_path),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            10.0,
+            (320, 240),
+        )
+        assert writer.isOpened()
+        for i in range(35):
+            frame = np.full((240, 320, 3), 120, dtype=np.uint8)
+            cv2.rectangle(frame, (20 + i * 3, 40), (80 + i * 3, 120), (220, 220, 220), -1)
+            writer.write(frame)
+        writer.release()
+
         results = VideoBehavioralAnalyzer.analyze_video(
             file_path=temp_path,
             task_context="structured_joint_attention"
@@ -204,6 +219,13 @@ def test_video_behavioral_analyzer_negative_constraints():
         assert safeguards["autism_severity_percentage_generated"] is False
         assert safeguards["webcam_infrared_equivalence_claimed"] is False
 
+        # Verify real OpenCV quality metadata
+        iq = results["image_quality_and_context"]
+        assert iq["resolution"] == "320x240"
+        assert iq["readable_frame_count"] == 35
+        assert iq["mean_laplacian_sharpness"] is not None
+        assert iq["mean_brightness"] is not None
+
         # Verify behavioral feature domains are present
         assert "movement_and_pose" in results
         assert "gesture_and_actions" in results
@@ -211,9 +233,29 @@ def test_video_behavioral_analyzer_negative_constraints():
         assert "joint_attention_observations" in results
         assert "repetitive_movements" in results
         assert "social_interaction_opportunities" in results
-        
+
         # Verify clinical recommendation mandates direct evaluation
         assert "ADOS-2" in results["clinical_recommendation"] or "evaluation" in results["clinical_recommendation"].lower()
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+
+def test_video_behavioral_analyzer_rejects_corrupted_bytes_without_synthetic_metrics():
+    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+        f.write(create_test_video_bytes())
+        temp_path = Path(f.name)
+
+    try:
+        results = VideoBehavioralAnalyzer.analyze_video(
+            file_path=temp_path,
+            task_context="structured_joint_attention"
+        )
+        assert results["status"] == "failed"
+        assert results["data_quality_score"] == 0.0
+        assert "movement_and_pose" not in results
+        assert "repetitive_movements" not in results
+        assert results["ethical_safeguards"]["facial_autism_inference_attempted"] is False
     finally:
         if temp_path.exists():
             temp_path.unlink()

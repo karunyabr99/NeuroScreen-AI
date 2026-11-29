@@ -50,3 +50,25 @@ ml_engine/datasets/*
 ml_engine/vision/models/
 ml_engine/weights/*
 !ml_engine/weights/.gitkeep
+
+# Timestamped backup files
+*.backup-*
+*.before-demo-mode
+
+# Private internal audit and security reports
+PHASE6_REAL_WORLD_ML_VALIDATION_REPORT.md
+PRE_CLINICAL_PILOT_READINESS_REPORT.md
+PRE_CLINICAL_REMEDIATION_REPORT.md
+PRODUCTION_SECURITY_AND_STORAGE.md
+SYNTHETIC_TESTING_REPORT.md
+
+# Private internal audit and security reports
+PHASE6_REAL_WORLD_ML_VALIDATION_REPORT.md
+PRE_CLINICAL_PILOT_READINESS_REPORT.md
+PRE_CLINICAL_REMEDIATION_REPORT.md
+PRODUCTION_SECURITY_AND_STORAGE.md
+SYNTHETIC_TESTING_REPORT.md
+
+# Internal dataset and ML audit documents
+dataset_audit_report.md
+proposed_training_plan.md

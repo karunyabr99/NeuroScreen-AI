@@ -23,6 +23,8 @@ fi
 
 echo "[1/2] Launching FastAPI Backend (http://127.0.0.1:8000)..."
 source backend/venv/bin/activate
+export APP_ENV="${APP_ENV:-development}"
+export PYTHONPATH="$DIR/backend:$DIR:$PYTHONPATH"
 python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload &
 BACKEND_PID=$!
 

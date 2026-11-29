@@ -16,39 +16,23 @@ import {
   MultimodalSynthesis,
   SimulationInput,
   SimulationResultResponse,
-  ScenarioDefinition
+  ScenarioDefinition,
+  ModelAuditItem,
+  CombinedQuestionnaireResponse,
+  CombinedScreeningReport,
+  LiveFrameProbeResponse,
 } from '../types';
 
 const API_BASE = `${(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')}/api/v1`;
-const TOKEN_KEY = 'neuroscreen_auth_token';
-
-export const DEFAULT_PERSONAS = {
-  Assessor: {
-    email: 'assessor@neuroscreen.ai',
-    password: 'Assessor@12345',
-    role: 'Assessor' as const,
-    label: 'Assessor (Clinical Triage Specialist)'
-  },
-  Administrator: {
-    email: 'admin@neuroscreen.ai',
-    password: 'Admin@12345',
-    role: 'Administrator' as const,
-    label: 'Administrator (System & Data Governance)'
-  },
-  Researcher: {
-    email: 'researcher@neuroscreen.ai',
-    password: 'Researcher@12345',
-    role: 'Researcher' as const,
-    label: 'Researcher (Read-Only Analytic Access)'
-  }
-};
+const SESSION_TOKEN_KEY = 'neuroscreen_intake_session_token';
+let inflightSessionPromise: Promise<AuthToken | null> | null = null;
 
 function getStoredAuth(): AuthToken | null {
   try {
-    const raw = localStorage.getItem(TOKEN_KEY);
+    const raw = localStorage.getItem(SESSION_TOKEN_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
-    // Ignore JSON errors in non-browser or corrupted storage
+    // Ignore storage errors
   }
   return null;
 }
@@ -56,32 +40,49 @@ function getStoredAuth(): AuthToken | null {
 function setStoredAuth(auth: AuthToken | null): void {
   try {
     if (auth) {
-      localStorage.setItem(TOKEN_KEY, JSON.stringify(auth));
+      localStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify(auth));
     } else {
-      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(SESSION_TOKEN_KEY);
     }
   } catch {
     // Ignore storage errors
   }
 }
 
-async function getAuthHeader(): Promise<Record<string, string>> {
-  let auth = getStoredAuth();
-  if (!auth?.access_token) {
-    try {
-      // Auto-authenticate as Assessor for seamless out-of-the-box operation
-      auth = await api.login(DEFAULT_PERSONAS.Assessor.email, DEFAULT_PERSONAS.Assessor.password);
-    } catch {
-      // Fallback if backend not reachable yet
-    }
+async function ensureIntakeSession(): Promise<AuthToken | null> {
+  const existing = getStoredAuth();
+  if (existing?.access_token) return existing;
+
+  if (!inflightSessionPromise) {
+    inflightSessionPromise = fetch(`${API_BASE}/auth/session-intake`, {
+      method: 'POST',
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data: AuthToken = await res.json();
+        setStoredAuth(data);
+        return data;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightSessionPromise = null;
+      });
   }
-  return auth?.access_token ? { Authorization: `Bearer ${auth.access_token}` } : {};
+  return inflightSessionPromise;
+}
+
+async function getAuthHeader(): Promise<Record<string, string>> {
+  const auth = await ensureIntakeSession();
+  return auth?.access_token
+    ? { Authorization: `Bearer ${auth.access_token}` }
+    : {};
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     if (response.status === 401) {
       setStoredAuth(null);
+      await ensureIntakeSession();
     }
     const errorText = await response.text();
     let message = `API Error ${response.status}: ${response.statusText}`;
@@ -97,29 +98,13 @@ async function handleResponse<T>(response: Response): Promise<T> {
 }
 
 export const api = {
-  // Authentication & Session
+  // Isolated Browser Intake Session (no login form required)
   getStoredUser(): AuthToken | null {
     return getStoredAuth();
   },
 
-  async login(email: string, password: string): Promise<AuthToken> {
-    const res = await fetch(`${API_BASE}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const data: AuthToken = await handleResponse(res);
-    setStoredAuth(data);
-    return data;
-  },
-
-  logout(): void {
-    setStoredAuth(null);
-  },
-
-  async switchPersona(role: 'Assessor' | 'Administrator' | 'Researcher'): Promise<AuthToken> {
-    const target = DEFAULT_PERSONAS[role];
-    return this.login(target.email, target.password);
+  async ensureSession(): Promise<AuthToken | null> {
+    return ensureIntakeSession();
   },
 
   async getMe(): Promise<UserProfile> {
@@ -160,6 +145,7 @@ export const api = {
     clinical_notes?: string;
     anonymized_id?: string;
     consent_status?: string;
+    is_synthetic?: boolean;
   }): Promise<Patient> {
     const authH = await getAuthHeader();
     const res = await fetch(`${API_BASE}/patients/`, {
@@ -220,13 +206,19 @@ export const api = {
 
   // Multimodal Catalog
   async getFeatureCatalog(): Promise<FeatureDefinition[]> {
-    const res = await fetch(`${API_BASE}/multimodal/features`);
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/multimodal/features`, {
+      headers: { ...authH },
+    });
     return handleResponse(res);
   },
 
   // Models
   async listModels(): Promise<ModelStatus[]> {
-    const res = await fetch(`${API_BASE}/explainability/models`);
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/explainability/models`, {
+      headers: { ...authH },
+    });
     return handleResponse(res);
   },
 
@@ -237,6 +229,7 @@ export const api = {
     guardian_relationship?: string;
     ethics_approval_ref?: string;
     protocol_version?: string;
+    consent_version?: string;
     notes?: string;
   }): Promise<Patient> {
     const authH = await getAuthHeader();
@@ -409,6 +402,16 @@ export const api = {
     return handleResponse(res);
   },
 
+  async probeLiveFrame(formData: FormData): Promise<LiveFrameProbeResponse> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/media/live-probe`, {
+      method: 'POST',
+      headers: { ...authH },
+      body: formData,
+    });
+    return handleResponse(res);
+  },
+
   async fetchMediaBlob(mediaId: string): Promise<Blob> {
     const authH = await getAuthHeader();
     const res = await fetch(`${API_BASE}/media/${mediaId}/stream`, {
@@ -416,6 +419,24 @@ export const api = {
     });
     if (!res.ok) {
       throw new Error(`Media stream failed: ${res.statusText}`);
+    }
+    return res.blob();
+  },
+
+  async downloadMediaReportPdf(mediaId: string): Promise<Blob> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/media/${mediaId}/pdf`, {
+      headers: { ...authH },
+    });
+    if (!res.ok) {
+      let msg = `PDF export failed: ${res.statusText}`;
+      try {
+        const err = await res.json();
+        if (err?.detail) msg = err.detail;
+      } catch {
+        // ignore JSON parse failure on binary response
+      }
+      throw new Error(msg);
     }
     return res.blob();
   },
@@ -573,6 +594,124 @@ export const api = {
         ...authH,
       },
       body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  // Phase 5: Combined Screening Support Integration
+  async getCombinedModelAudit(): Promise<ModelAuditItem[]> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/combined-screening/model-audit`, {
+      headers: { ...authH },
+    });
+    return handleResponse(res);
+  },
+
+  async submitCombinedQuestionnaire(payload: {
+    patient_id: string;
+    a1: number;
+    a2: number;
+    a3: number;
+    a4: number;
+    a5: number;
+    a6: number;
+    a7: number;
+    a8: number;
+    a9: number;
+    a10: number;
+    ethnicity?: string;
+    jaundice?: string;
+    family_mem_with_asd?: string;
+    who_completed_test?: string;
+    clinical_notes?: string;
+    preferred_model?: string;
+  }): Promise<CombinedQuestionnaireResponse> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/combined-screening/questionnaire`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authH,
+      },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async getCombinedScreeningReport(
+    patientId: string,
+    sessionId?: string
+  ): Promise<CombinedScreeningReport> {
+    const authH = await getAuthHeader();
+    const url = sessionId
+      ? `${API_BASE}/combined-screening/patient/${patientId}?session_id=${encodeURIComponent(sessionId)}`
+      : `${API_BASE}/combined-screening/patient/${patientId}`;
+    const res = await fetch(url, {
+      headers: { ...authH },
+    });
+    return handleResponse(res);
+  },
+
+  async downloadCombinedScreeningPdf(patientId: string, sessionId?: string): Promise<Blob> {
+    const authH = await getAuthHeader();
+    const url = sessionId
+      ? `${API_BASE}/combined-screening/patient/${patientId}/pdf?session_id=${encodeURIComponent(sessionId)}`
+      : `${API_BASE}/combined-screening/patient/${patientId}/pdf`;
+    const res = await fetch(url, {
+      headers: { ...authH },
+    });
+    if (!res.ok) {
+      let msg = `Combined PDF download failed: ${res.statusText}`;
+      try {
+        const err = await res.json();
+        if (err?.detail) msg = err.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return res.blob();
+  },
+
+  // Developer Synthetic Testing Mode (Development-Only)
+  async getDevTestingAssets(): Promise<{
+    mode: string;
+    clinical_use_prohibited: boolean;
+    sample_assets: Array<any>;
+    questionnaire_test_cases: Array<any>;
+  }> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/dev-testing/assets`, {
+      headers: { ...authH },
+    });
+    return handleResponse(res);
+  },
+
+  async fetchSampleDevMediaFile(assetKey: string, filename: string, mimeType: string): Promise<File> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/dev-testing/sample-media/${assetKey}`, {
+      headers: { ...authH },
+    });
+    if (!res.ok) {
+      throw new Error(`Unable to fetch sample dev asset '${assetKey}': ${res.statusText}`);
+    }
+    const blob = await res.blob();
+    return new File([blob], filename, { type: mimeType });
+  },
+
+  async createSyntheticTestParticipant(payload?: {
+    age_months?: number;
+    biological_sex?: string;
+    label?: string;
+  }): Promise<Patient> {
+    const authH = await getAuthHeader();
+    const res = await fetch(`${API_BASE}/dev-testing/synthetic-participant`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authH,
+      },
+      body: JSON.stringify(payload || { age_months: 24, biological_sex: 'male' }),
     });
     return handleResponse(res);
   },

@@ -39,8 +39,8 @@ def test_sqlite_foreign_keys_and_cascade_deletion():
                 age_months=24,
                 biological_sex="other",
                 referral_source="Cascade Verification Clinic",
-                clinical_notes="Temporary record for cascade deletion verification",
-                consent_status="granted"
+                clinical_notes="Temporary synthetic record for cascade deletion verification",
+                is_synthetic=True
             )
         )
         patient_id = patient.id

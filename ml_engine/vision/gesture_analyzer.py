@@ -8,15 +8,102 @@ import numpy as np
 
 class GestureAnalyzer:
     """
-    Measures hand landmark movement over time.
+    Measures wrist and fingertip landmark movement over time.
 
-    This module measures motion patterns only.
+    This module measures physical hand motion patterns only.
     It does not diagnose autism or classify clinical gestures.
     """
 
     MODEL_PATH = (
         Path(__file__).parent / "models" / "hand_landmarker.task"
     )
+    WRIST_INDEX = 0
+    FINGERTIP_INDICES = {
+        "thumb_tip": 4,
+        "index_tip": 8,
+        "middle_tip": 12,
+        "ring_tip": 16,
+        "pinky_tip": 20,
+    }
+
+    @classmethod
+    def compute_hand_trajectories(
+        cls,
+        hand_frame_records: list,
+    ) -> Dict[str, Any]:
+        """
+        Compute frame-to-frame wrist and fingertip displacement and speed across
+        detected hand frames without inventing coordinates for missing hands.
+        """
+        previous_by_label: Dict[str, Tuple[float, Dict[str, np.ndarray]]] = {}
+        wrist_displacements: list = []
+        wrist_speeds: list = []
+        fingertip_displacements: Dict[str, list] = {k: [] for k in cls.FINGERTIP_INDICES}
+        fingertip_speeds: Dict[str, list] = {k: [] for k in cls.FINGERTIP_INDICES}
+        step_records: list = []
+
+        for rec in hand_frame_records:
+            ts_sec = float(rec.get("timestamp_sec", 0.0))
+            hands = rec.get("hands", [])
+            if not hands:
+                continue
+
+            for h_idx, hand in enumerate(hands):
+                landmarks = hand.get("landmarks", [])
+                if len(landmarks) < 21:
+                    continue
+
+                label = str(hand.get("handedness", "Unknown"))
+                track_key = label if label in ("Left", "Right") else f"Unknown_{h_idx}"
+
+                current_pts: Dict[str, np.ndarray] = {
+                    "wrist": np.array([landmarks[cls.WRIST_INDEX]["x"], landmarks[cls.WRIST_INDEX]["y"]], dtype=float)
+                }
+                for tip_name, tip_idx in cls.FINGERTIP_INDICES.items():
+                    current_pts[tip_name] = np.array([landmarks[tip_idx]["x"], landmarks[tip_idx]["y"]], dtype=float)
+
+                if track_key in previous_by_label:
+                    prev_ts, prev_pts = previous_by_label[track_key]
+                    dt = ts_sec - prev_ts
+                    if dt > 1e-6:
+                        wrist_dist = float(np.linalg.norm(current_pts["wrist"] - prev_pts["wrist"]))
+                        wrist_speed = wrist_dist / dt
+                        wrist_displacements.append(wrist_dist)
+                        wrist_speeds.append(wrist_speed)
+
+                        tip_step_dists: Dict[str, float] = {}
+                        for tip_name in cls.FINGERTIP_INDICES:
+                            d = float(np.linalg.norm(current_pts[tip_name] - prev_pts[tip_name]))
+                            fingertip_displacements[tip_name].append(d)
+                            fingertip_speeds[tip_name].append(d / dt)
+                            tip_step_dists[tip_name] = round(d, 5)
+
+                        step_records.append({
+                            "timestamp_sec": round(ts_sec, 4),
+                            "dt_sec": round(dt, 4),
+                            "handedness": track_key,
+                            "wrist_displacement": round(wrist_dist, 5),
+                            "wrist_speed_per_sec": round(wrist_speed, 5),
+                            "fingertip_displacements": tip_step_dists,
+                        })
+
+                previous_by_label[track_key] = (ts_sec, current_pts)
+
+        return {
+            "tracked_transitions_count": len(step_records),
+            "mean_wrist_displacement": round(float(np.mean(wrist_displacements)), 5) if wrist_displacements else None,
+            "max_wrist_displacement": round(float(np.max(wrist_displacements)), 5) if wrist_displacements else None,
+            "mean_wrist_speed_per_sec": round(float(np.mean(wrist_speeds)), 5) if wrist_speeds else None,
+            "mean_fingertip_displacements": {
+                k: round(float(np.mean(v)), 5) if v else None
+                for k, v in fingertip_displacements.items()
+            },
+            "mean_fingertip_speeds_per_sec": {
+                k: round(float(np.mean(v)), 5) if v else None
+                for k, v in fingertip_speeds.items()
+            },
+            "step_records": step_records,
+        }
 
     @classmethod
     def analyze_video(

@@ -11,6 +11,7 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     full_name = Column(String(150), nullable=False)
     role = Column(String(50), nullable=False, default="Assessor") # Administrator, Researcher, Assessor
+    clinic_id = Column(String(64), nullable=False, default="CLINIC-DEFAULT", index=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

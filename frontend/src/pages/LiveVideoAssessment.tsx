@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Video,
   Camera,
@@ -6,554 +6,605 @@ import {
   Square,
   RotateCcw,
   Upload,
-  CheckCircle2,
-  Shield,
-  Sparkles,
-  FileCheck2
+  RotateCw,
+  AlertCircle,
+  ShieldAlert,
+  Activity,
 } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
-import { Badge } from '../components/ui/Badge';
-import { Alert } from '../components/ui/Alert';
 import { api } from '../services/api';
-import { Patient, MediaAnalysisResult } from '../types';
+import { LiveFrameProbeResponse, MediaUploadItem, Patient } from '../types';
+import { ParticipantConsentBar } from '../components/vision/ParticipantConsentBar';
+import { ObservationReportView, MANDATORY_DISCLAIMER } from '../components/vision/ObservationReportView';
+import { drawLandmarkOverlaysOnCanvas } from '../components/vision/landmarkCanvas';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Badge } from '../components/ui/Badge';
 
 interface LiveVideoAssessmentProps {
   onNavigateToAssessment?: () => void;
 }
 
-export const LiveVideoAssessment: React.FC<LiveVideoAssessmentProps> = ({
-  onNavigateToAssessment,
-}) => {
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [selectedPatientId, setSelectedPatientId] = useState<string>('');
+export const LiveVideoAssessment: React.FC<LiveVideoAssessmentProps> = () => {
+  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [taskContext, setTaskContext] = useState<string>('structured_joint_attention');
+  const [trainingAuthorized, setTrainingAuthorized] = useState<boolean>(false);
+  const [liveTrackingEnabled, setLiveTrackingEnabled] = useState<boolean>(true);
+  const [liveProbe, setLiveProbe] = useState<LiveFrameProbeResponse | null>(null);
 
-  // Camera & Recording State
-  const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
-  const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraState, setCameraState] = useState<
+    'idle' | 'starting' | 'ready' | 'recording' | 'reviewing' | 'processing' | 'error'
+  >('idle');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
-  const [videoBlobUrl, setVideoBlobUrl] = useState<string | null>(null);
+  const [recordedMimeType, setRecordedMimeType] = useState<string>('video/webm');
+  const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
+  const [statusStep, setStatusStep] = useState<string | null>(null);
+  const [analyzedMedia, setAnalyzedMedia] = useState<MediaUploadItem | null>(null);
 
-  // Behavioral Observation Tags
-  const [obsTags, setObsTags] = useState<{
-    eyeContact: boolean;
-    responseToName: boolean;
-    jointAttention: boolean;
-    communicativeGestures: boolean;
-    repetitiveMovement: boolean;
-    rigidRoutines: boolean;
-  }>({
-    eyeContact: true,
-    responseToName: true,
-    jointAttention: true,
-    communicativeGestures: false,
-    repetitiveMovement: false,
-    rigidRoutines: false,
-  });
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const probeInFlightRef = useRef<boolean>(false);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const timerRef = useRef<number | null>(null);
 
-  // Upload & CV Analysis State
-  const [isUploading, setIsUploading] = useState<boolean>(false);
-  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
-  const [analysisResult, setAnalysisResult] = useState<MediaAnalysisResult | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const videoLiveRef = useRef<HTMLVideoElement | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordingTimerRef = useRef<any>(null);
-
-  // Load participants on mount
-  useEffect(() => {
-    async function loadPatients() {
+  const stopCameraStream = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try {
-        const data = await api.listPatients();
-        setPatients(data);
-        if (data.length > 0) {
-          setSelectedPatientId(data[0].id);
-        }
-      } catch (err) {
-        console.error('Failed to load participants:', err);
+        recorderRef.current.stop();
+      } catch {
+        // ignore stop failure
       }
     }
-    loadPatients();
-  }, []);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (liveVideoRef.current) {
+      liveVideoRef.current.srcObject = null;
+    }
+  };
 
-  // Cleanup camera stream and blob URLs on unmount
   useEffect(() => {
     return () => {
-      stopCamera();
-      if (videoBlobUrl) {
-        URL.revokeObjectURL(videoBlobUrl);
-      }
+      stopCameraStream();
+      if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     };
-  }, [videoBlobUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Camera Management
-  const startCamera = async () => {
-    setCameraError(null);
-    setErrorMessage(null);
+  // Real-time OpenCV + MediaPipe live visual tracking loop during active camera preview/recording
+  useEffect(() => {
+    const active = (cameraState === 'ready' || cameraState === 'recording') && liveTrackingEnabled;
+    if (!active || !selectedPatient || selectedPatient.consent_status !== 'granted') {
+      if (overlayCanvasRef.current) {
+        const ctx = overlayCanvasRef.current.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, overlayCanvasRef.current.width, overlayCanvasRef.current.height);
+      }
+      return;
+    }
+
+    const interval = window.setInterval(async () => {
+      const video = liveVideoRef.current;
+      const overlay = overlayCanvasRef.current;
+      if (!video || !overlay || video.readyState < 2 || probeInFlightRef.current) return;
+      if (video.videoWidth < 128 || video.videoHeight < 128) return;
+
+      probeInFlightRef.current = true;
+      try {
+        const snap = document.createElement('canvas');
+        snap.width = video.videoWidth;
+        snap.height = video.videoHeight;
+        const sCtx = snap.getContext('2d');
+        if (!sCtx) return;
+        sCtx.drawImage(video, 0, 0, snap.width, snap.height);
+
+        const blob: Blob | null = await new Promise((resolve) =>
+          snap.toBlob((b) => resolve(b), 'image/jpeg', 0.78)
+        );
+        if (!blob) return;
+
+        const fd = new FormData();
+        fd.append('patient_id', selectedPatient.id);
+        fd.append('task_context', taskContext);
+        fd.append('file', blob, 'live_frame.jpg');
+
+        const res = await api.probeLiveFrame(fd);
+        setLiveProbe(res);
+
+        overlay.width = snap.width;
+        overlay.height = snap.height;
+        const oCtx = overlay.getContext('2d');
+        if (oCtx) {
+          oCtx.clearRect(0, 0, overlay.width, overlay.height);
+          drawLandmarkOverlaysOnCanvas(oCtx, overlay.width, overlay.height, res.landmark_overlays, {
+            showPose: true,
+            showHands: true,
+            showEyesAndIris: true,
+            showObjects: true,
+          });
+        }
+      } catch {
+        // Keep preview smooth if an individual transient probe skips
+      } finally {
+        probeInFlightRef.current = false;
+      }
+    }, 1100);
+
+    return () => window.clearInterval(interval);
+  }, [cameraState, liveTrackingEnabled, selectedPatient, taskContext]);
+
+  const isConsentGranted = selectedPatient?.consent_status === 'granted';
+
+  const handleStartCamera = async () => {
+    if (!isConsentGranted) {
+      setErrorMsg('Guardian consent must be granted before activating the camera.');
+      setCameraState('error');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setErrorMsg('This browser or context does not support camera access (getUserMedia unavailable). Please use HTTPS/localhost in Chrome, Edge, or Safari.');
+      setCameraState('error');
+      return;
+    }
+
+    setErrorMsg(null);
+    setLiveProbe(null);
+    setCameraState('starting');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-        audio: true,
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          facingMode: 'user',
+        },
+        audio: false,
       });
-      mediaStreamRef.current = stream;
-      if (videoLiveRef.current) {
-        videoLiveRef.current.srcObject = stream;
+      streamRef.current = stream;
+      if (liveVideoRef.current) {
+        liveVideoRef.current.srcObject = stream;
+        await liveVideoRef.current.play();
       }
-      setIsCameraActive(true);
+      setCameraState('ready');
     } catch (err: any) {
-      console.error('Camera access error:', err);
-      setCameraError('Unable to open camera. Please grant camera and microphone permissions in your browser.');
-      setIsCameraActive(false);
+      let friendly = 'Unable to open camera.';
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        friendly = 'Camera permission denied. Allow camera access in your browser site settings and retry.';
+      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+        friendly = 'No camera device was found on this system. Connect a webcam or use Upload Video Analysis instead.';
+      } else if (err?.name === 'NotReadableError') {
+        friendly = 'Camera hardware is currently in use by another application.';
+      } else if (err?.message) {
+        friendly = `Camera error: ${err.message}`;
+      }
+      setErrorMsg(friendly);
+      setCameraState('error');
     }
   };
 
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
+  const handleStartRecording = () => {
+    if (!streamRef.current) {
+      setErrorMsg('Camera stream is not active.');
+      return;
     }
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
+    if (typeof MediaRecorder === 'undefined') {
+      setErrorMsg('MediaRecorder API is unavailable in this browser.');
+      setCameraState('error');
+      return;
     }
-    setIsCameraActive(false);
-    setIsRecording(false);
-  };
 
-  const startRecording = () => {
-    if (!mediaStreamRef.current) return;
+    setErrorMsg(null);
+    setAnalyzedMedia(null);
+    chunksRef.current = [];
+    setElapsedSeconds(0);
+
+    const candidateMimes = [
+      'video/webm;codecs=vp8',
+      'video/webm',
+      'video/mp4',
+    ];
+    const supportedMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+
     try {
-      const chunks: Blob[] = [];
-      const mime = MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : 'video/mp4';
-      const recorder = new MediaRecorder(mediaStreamRef.current, { mimeType: mime });
+      const recorder = supportedMime
+        ? new MediaRecorder(streamRef.current, { mimeType: supportedMime })
+        : new MediaRecorder(streamRef.current);
 
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunks.push(e.data);
+      const finalMime = (recorder.mimeType || supportedMime || 'video/webm').split(';')[0];
+      setRecordedMimeType(finalMime);
+
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        setErrorMsg('Live video recording encountered a browser capture error.');
+        setCameraState('error');
       };
 
       recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: mime });
-        setRecordedBlob(blob);
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        if (blob.size === 0) {
+          setErrorMsg('Recording produced an empty video file. Please try recording for at least 4 seconds.');
+          setCameraState('ready');
+          return;
+        }
+        if (recordedUrl) URL.revokeObjectURL(recordedUrl);
         const url = URL.createObjectURL(blob);
-        setVideoBlobUrl(url);
+        setRecordedBlob(blob);
+        setRecordedUrl(url);
+        setCameraState('reviewing');
       };
 
-      mediaRecorderRef.current = recorder;
-      recorder.start(1000);
-      setIsRecording(true);
-      setRecordingSeconds(0);
+      recorderRef.current = recorder;
+      recorder.start(250);
+      setCameraState('recording');
 
-      recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
-      }, 1000);
+      const startedAt = Date.now();
+      timerRef.current = window.setInterval(() => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000);
+        setElapsedSeconds(secs);
+      }, 250);
     } catch (err: any) {
-      setCameraError(`Failed to start recording: ${err.message}`);
+      setErrorMsg(err?.message || 'Failed to start MediaRecorder.');
+      setCameraState('error');
     }
   };
 
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-      }
-      stopCamera();
+  const handleStopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderRef.current.stop();
     }
   };
 
-  const resetRecording = () => {
-    if (videoBlobUrl) {
-      URL.revokeObjectURL(videoBlobUrl);
-      setVideoBlobUrl(null);
+  const handleReRecord = () => {
+    if (recordedUrl) {
+      URL.revokeObjectURL(recordedUrl);
     }
     setRecordedBlob(null);
-    setAnalysisResult(null);
-    setSuccessMessage(null);
-    startCamera();
+    setRecordedUrl(null);
+    setElapsedSeconds(0);
+    setErrorMsg(null);
+    setCameraState(streamRef.current ? 'ready' : 'idle');
   };
 
-  // Upload and execute backend CV analysis
-  const handleUploadAndAnalyze = async () => {
-    if (!recordedBlob || !selectedPatientId) return;
-    setIsUploading(true);
-    setErrorMessage(null);
-    setSuccessMessage(null);
+  const handleSubmitRecording = async () => {
+    if (!selectedPatient || !isConsentGranted) {
+      setErrorMsg('Verified guardian consent is required before uploading a recording.');
+      return;
+    }
+    if (!recordedBlob) {
+      setErrorMsg('No recorded clip available to submit.');
+      return;
+    }
 
+    setCameraState('processing');
+    setErrorMsg(null);
     try {
-      // 1. Upload video file to backend
-      const file = new File([recordedBlob], 'live_assessment.webm', { type: recordedBlob.type });
-      const formData = new FormData();
-      formData.append('patient_id', selectedPatientId);
-      formData.append('media_type', 'video');
-      formData.append('task_context', taskContext);
-      formData.append('media_training_authorized', 'false');
-      formData.append('file', file);
+      const ext = recordedMimeType.includes('mp4') ? 'mp4' : 'webm';
+      const file = new File(
+        [recordedBlob],
+        `live_camera_${Date.now()}.${ext}`,
+        { type: recordedMimeType }
+      );
 
-      const media = await api.uploadMedia(formData);
+      setStatusStep('1/3 Uploading live camera clip & running OpenCV validation...');
+      const fd = new FormData();
+      fd.append('patient_id', selectedPatient.id);
+      fd.append('file', file);
+      fd.append('media_type', 'video');
+      fd.append('task_context', taskContext);
+      fd.append('media_training_authorized', String(trainingAuthorized));
+      const uploaded = await api.uploadMedia(fd);
 
-      // 2. Trigger automated computer vision analysis
-      setIsAnalyzing(true);
-      const analysis = await api.analyzeMedia(media.id, {
+      setStatusStep('2/3 Running Pose, Hand, Face-Iris & YOLO11n temporal analysis...');
+      await api.analyzeMedia(uploaded.id, {
         task_context: taskContext,
         extract_repetitive_patterns: true,
         measure_gaze_orientation: true,
         observe_joint_attention: true,
       });
 
-      setAnalysisResult(analysis);
-      setSuccessMessage('Video assessment successfully uploaded and analyzed by the computer vision behavioral pipeline.');
+      setStatusStep('3/3 Finalizing verified observation report...');
+      const detail = await api.getMediaDetails(uploaded.id);
+      setAnalyzedMedia(detail);
+      setCameraState('reviewing');
     } catch (err: any) {
-      console.error('Upload or CV analysis failed:', err);
-      setErrorMessage(err.message || 'Failed to analyze video.');
+      setErrorMsg(
+        err?.message ||
+          'OpenCV backend could not process the recorded clip (minimum 3 seconds required). Try recording 5–15 seconds.'
+      );
+      setCameraState('reviewing');
     } finally {
-      setIsUploading(false);
-      setIsAnalyzing(false);
+      setStatusStep(null);
     }
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8 pb-12">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
+    <div className="max-w-6xl mx-auto space-y-6 pb-12">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <div className="inline-flex items-center gap-2 bg-sky-50 text-sky-700 border border-sky-200 px-3 py-1 rounded-full text-xs font-semibold mb-2">
-            <Video className="w-4 h-4 text-sky-600" />
-            <span>Live Camera Behavioral Assessment</span>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-2">
+            <Video className="w-3.5 h-3.5" />
+            <span>3. LIVE CAMERA ANALYSIS (LIVE TRACKING + RECORDING → OPENCV PIPELINE)</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Live Video Assessment
+          <h1 className="text-2xl font-extrabold text-slate-900">
+            Live Camera Tracking & Observation Studio
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Capture observable interaction moments, joint attention, and movement stability in real time.
+          <p className="text-sm text-slate-600 mt-1">
+            Consent-gated webcam observation with live OpenCV / MediaPipe Pose, Hand, and Eye-Iris tracking overlays, recording, review playback, and full temporal extraction.
           </p>
         </div>
 
-        {/* Participant Selector */}
-        {patients.length > 0 && (
-          <div className="flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
-            <label className="text-xs font-bold text-slate-600 uppercase tracking-wider pl-1">Child:</label>
-            <select
-              value={selectedPatientId}
-              onChange={(e) => setSelectedPatientId(e.target.value)}
-              className="text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-sky-500"
-            >
-              {patients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.anonymized_id} ({p.age_months}m, {p.biological_sex})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          <Badge variant="outline">
+            State: {cameraState.toUpperCase()}
+          </Badge>
+          <button
+            type="button"
+            onClick={() => setLiveTrackingEnabled((v) => !v)}
+            className={`text-xs font-bold px-3 py-1.5 rounded-xl border transition-colors ${
+              liveTrackingEnabled
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'bg-white text-slate-700 border-slate-300'
+            }`}
+          >
+            Live Tracking HUD: {liveTrackingEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
       </div>
 
-      {cameraError && (
-        <Alert variant="danger" title="Camera Access Error">
-          {cameraError}
-        </Alert>
-      )}
+      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-xs text-amber-900">
+        <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+        <div>
+          <strong>Research-based developmental screening support — not a diagnosis.</strong> {MANDATORY_DISCLAIMER}
+        </div>
+      </div>
 
-      {errorMessage && (
-        <Alert variant="danger" title="Analysis Notice">
-          {errorMessage}
-        </Alert>
-      )}
-
-      {successMessage && (
-        <Alert variant="success" title="Success">
-          {successMessage}
-        </Alert>
-      )}
-
-      {/* Main Video Capture Viewport */}
-      <Card className="border-slate-200 overflow-hidden shadow-sm">
-        <CardHeader className="bg-slate-900 text-white py-3 px-4 flex flex-row items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Camera className="w-4 h-4 text-sky-400" />
-            <span>Camera Feed Viewport</span>
+      {selectedPatient?.is_synthetic && (
+        <div className="p-3.5 rounded-xl bg-purple-50 border border-purple-300 flex items-start gap-3 text-xs text-purple-950">
+          <Activity className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+          <div>
+            <strong>DEVELOPER WEBCAM TEST SESSION (SYNTHETIC PROFILE):</strong>{' '}
+            You may test your own webcam permissions, live frame landmarks, and recording preview safely. Recordings stay in browser memory and are <strong>NOT saved</strong> on the server unless you explicitly click Save &amp; Run Analysis.
           </div>
+        </div>
+      )}
 
-          <div className="flex items-center gap-2">
-            {isCameraActive && (
-              <span className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-950/60 border border-emerald-800 px-2 py-0.5 rounded-full">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Live Feed
-              </span>
-            )}
-            {isRecording && (
-              <span className="flex items-center gap-1.5 text-xs text-red-400 bg-red-950/60 border border-red-800 px-2.5 py-0.5 rounded-full font-bold animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-red-500" />
-                REC {recordingSeconds}s
-              </span>
-            )}
-          </div>
-        </CardHeader>
+      <ParticipantConsentBar
+        selectedPatientId={selectedPatient?.id || ''}
+        onSelectPatient={(p) => {
+          setSelectedPatient(p);
+          setAnalyzedMedia(null);
+        }}
+      />
 
-        <CardContent className="p-0 bg-slate-950">
-          <div className="relative aspect-video max-h-96 mx-auto bg-slate-900 flex items-center justify-center">
-            {isCameraActive ? (
-              <video
-                ref={videoLiveRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover"
-              />
-            ) : videoBlobUrl ? (
-              <video
-                src={videoBlobUrl}
-                controls
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="text-center p-8 space-y-3 text-slate-400">
-                <div className="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700 flex items-center justify-center mx-auto text-slate-400">
-                  <Camera className="w-8 h-8" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-200">Camera is in Standby</h3>
-                  <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                    Click &apos;Open Camera&apos; to view the live video feed and record interaction observations.
-                  </p>
-                </div>
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={startCamera}
-                  className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold shadow-md"
-                >
-                  <Camera className="w-4 h-4 mr-2" /> Open Camera
-                </Button>
-              </div>
-            )}
-
-            {/* Video Framing Overlay Box */}
-            {isCameraActive && (
-              <div className="absolute inset-8 border-2 border-dashed border-white/20 rounded-2xl pointer-events-none flex items-end justify-center p-3">
-                <span className="text-[11px] bg-slate-950/70 text-slate-300 px-3 py-1 rounded-full backdrop-blur-sm">
-                  Position child comfortably within the frame
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-5 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-emerald-600" />
+                  <span>Live Camera & Visual Tracking</span>
                 </span>
+                {cameraState === 'recording' && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 animate-pulse">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
+                    REC {elapsedSeconds}s
+                  </span>
+                )}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  Observation Context
+                </label>
+                <select
+                  value={taskContext}
+                  onChange={(e) => setTaskContext(e.target.value)}
+                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800"
+                >
+                  <option value="structured_joint_attention">Structured Joint Attention</option>
+                  <option value="toy_play">Interactive Toy & Object Engagement</option>
+                  <option value="free_movement">Motor & Postural Movement</option>
+                </select>
               </div>
-            )}
-          </div>
 
-          {/* Action Toolbar */}
-          <div className="p-4 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-white">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">Activity Context:</span>
-              <select
-                value={taskContext}
-                onChange={(e) => setTaskContext(e.target.value)}
-                className="text-xs font-semibold bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="structured_joint_attention">Structured Joint Attention Play</option>
-                <option value="social_reciprocity_prompt">Social Smile / Name Call Prompt</option>
-                <option value="unstructured_free_play">Unstructured Free Toy Play</option>
-              </select>
-            </div>
+              <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
+                {cameraState === 'reviewing' || (cameraState === 'processing' && recordedUrl) ? (
+                  <video
+                    src={recordedUrl || undefined}
+                    controls
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <>
+                    <video
+                      ref={liveVideoRef}
+                      muted
+                      playsInline
+                      className={`w-full h-full object-cover ${
+                        cameraState === 'ready' || cameraState === 'recording' ? 'block' : 'hidden'
+                      }`}
+                    />
+                    <canvas
+                      ref={overlayCanvasRef}
+                      className={`absolute inset-0 w-full h-full object-cover pointer-events-none ${
+                        (cameraState === 'ready' || cameraState === 'recording') && liveTrackingEnabled
+                          ? 'block'
+                          : 'hidden'
+                      }`}
+                    />
+                  </>
+                )}
 
-            <div className="flex items-center gap-2">
-              {!isCameraActive && !videoBlobUrl && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={startCamera}
-                  className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
-                >
-                  <Camera className="w-4 h-4 mr-1.5" /> Start Camera
-                </Button>
+                {(cameraState === 'idle' || cameraState === 'starting' || cameraState === 'error') && (
+                  <div className="text-center p-6 text-slate-300 space-y-2">
+                    <Video className="w-10 h-10 mx-auto text-slate-500" />
+                    <p className="text-xs font-medium">
+                      {cameraState === 'starting'
+                        ? 'Requesting browser camera permission...'
+                        : 'Click "Enable Camera" below to start live visual tracking preview.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Live Visual Tracking Telemetry Bar */}
+              {(cameraState === 'ready' || cameraState === 'recording') && liveTrackingEnabled && (
+                <div className="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between font-bold text-emerald-300">
+                    <span className="flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5" /> Live MediaPipe + OpenCV HUD
+                    </span>
+                    <span>
+                      {liveProbe
+                        ? `Sharpness: ${liveProbe.quality_metrics.laplacian_variance_sharpness ?? '—'} | ${liveProbe.quality_metrics.lighting_status ?? '—'}`
+                        : 'Waiting for first frame probe...'}
+                    </span>
+                  </div>
+                  {liveProbe && (
+                    <div className="grid grid-cols-3 gap-2 pt-1 text-[10px] text-slate-300">
+                      <div>Pose: {liveProbe.movement_and_pose.pose_detected ? `${liveProbe.movement_and_pose.landmarks_detected_count}/33 pts` : 'Not detected'}</div>
+                      <div>Hands: {liveProbe.gesture_and_actions.hand_count ?? 0} localized</div>
+                      <div>Gaze: {liveProbe.gaze_measurements.relative_gaze_direction || 'No iris'}</div>
+                    </div>
+                  )}
+                </div>
               )}
 
-              {isCameraActive && !isRecording && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={startRecording}
-                  className="bg-red-600 hover:bg-red-500 text-white font-semibold"
-                >
-                  <Play className="w-4 h-4 mr-1.5" /> Start Recording (15–30s)
-                </Button>
-              )}
-
-              {isRecording && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={stopRecording}
-                  className="bg-slate-200 hover:bg-white text-slate-950 font-semibold"
-                >
-                  <Square className="w-4 h-4 mr-1.5 text-red-600" /> Stop Recording ({recordingSeconds}s)
-                </Button>
-              )}
-
-              {videoBlobUrl && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={resetRecording}
-                  className="text-slate-300 border-slate-700 hover:bg-slate-800"
-                >
-                  <RotateCcw className="w-4 h-4 mr-1.5" /> Re-record
-                </Button>
-              )}
-
-              {isCameraActive && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={stopCamera}
-                  className="text-slate-400 hover:text-white"
-                >
-                  Close Camera
-                </Button>
-              )}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Observational Tag Checklist */}
-      <Card className="border-slate-200">
-        <CardHeader className="py-3 px-4">
-          <CardTitle className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <FileCheck2 className="w-4 h-4 text-teal-600" />
-            <span>Assessor Interaction Checklist (Observed During Live Session)</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {[
-              { id: 'eyeContact', label: 'Responsive Eye Contact Made', checked: obsTags.eyeContact },
-              { id: 'responseToName', label: 'Oriented to Spoken Name', checked: obsTags.responseToName },
-              { id: 'jointAttention', label: 'Followed Pointing / Joint Attention', checked: obsTags.jointAttention },
-              { id: 'communicativeGestures', label: 'Communicative Gestures Used', checked: obsTags.communicativeGestures },
-              { id: 'repetitiveMovement', label: 'Repetitive Motor Movements Noted', checked: obsTags.repetitiveMovement },
-              { id: 'rigidRoutines', label: 'Rigid Toy Inspection / Lining', checked: obsTags.rigidRoutines },
-            ].map((t) => (
-              <label
-                key={t.id}
-                className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 hover:bg-slate-100/70 cursor-pointer text-xs font-medium text-slate-800 transition-colors"
-              >
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-xs">
                 <input
                   type="checkbox"
-                  checked={t.checked}
-                  onChange={(e) => setObsTags({ ...obsTags, [t.id]: e.target.checked })}
-                  className="w-4 h-4 text-teal-600 rounded focus:ring-teal-500"
+                  checked={trainingAuthorized}
+                  onChange={(e) => setTrainingAuthorized(e.target.checked)}
+                  className="mt-0.5 rounded text-emerald-600"
                 />
-                <span>{t.label}</span>
+                <span className="text-slate-600 leading-tight">
+                  <strong className="text-slate-800 block">Optional ML Training Authorization</strong>
+                  Default off. Check only with explicit guardian approval.
+                </span>
               </label>
-            ))}
-          </div>
 
-          {/* Upload and Analyze Button */}
-          {recordedBlob && !analysisResult && (
-            <div className="pt-3 flex justify-end">
-              <Button
-                variant="primary"
-                onClick={handleUploadAndAnalyze}
-                isLoading={isUploading || isAnalyzing}
-                className="bg-teal-600 hover:bg-teal-700 text-white font-semibold"
-              >
-                <Upload className="w-4 h-4 mr-2" /> Upload & Analyze Video Observations
-              </Button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+              {errorMsg && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
-      {/* Extracted Computer Vision Results (Displayed When Ready) */}
-      {analysisResult && (
-        <Card className="border-teal-200 bg-teal-50/30">
-          <CardHeader className="py-3 px-4 bg-teal-50/60 border-b border-teal-100 flex flex-row items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 text-teal-600" />
-              <div>
-                <CardTitle className="text-base font-bold text-teal-950">
-                  Video Computer Vision Behavioral Observations
-                </CardTitle>
-                <p className="text-xs text-teal-700">
-                  Extracted from recorded interaction clip using automated computer vision pipeline.
+              {statusStep && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center gap-2 font-semibold">
+                  <RotateCw className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{statusStep}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2.5">
+                {(cameraState === 'idle' || cameraState === 'error') && (
+                  <button
+                    type="button"
+                    disabled={!isConsentGranted}
+                    onClick={handleStartCamera}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold flex items-center justify-center gap-2"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Enable Camera</span>
+                  </button>
+                )}
+
+                {cameraState === 'ready' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleStartRecording}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    >
+                      <Play className="w-4 h-4" />
+                      <span>Start Recording (min 4s)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopCameraStream();
+                        setCameraState('idle');
+                      }}
+                      className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold"
+                    >
+                      Close Camera
+                    </button>
+                  </>
+                )}
+
+                {cameraState === 'recording' && (
+                  <button
+                    type="button"
+                    onClick={handleStopRecording}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2"
+                  >
+                    <Square className="w-4 h-4" />
+                    <span>
+                      Stop Recording ({elapsedSeconds}s{elapsedSeconds < 4 ? ' — aim for >= 4s' : ''})
+                    </span>
+                  </button>
+                )}
+
+                {cameraState === 'reviewing' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleSubmitRecording}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Analyze Recording with OpenCV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReRecord}
+                      className="py-2.5 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Re-record</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="lg:col-span-7">
+          {analyzedMedia ? (
+            <ObservationReportView media={analyzedMedia} patient={selectedPatient} />
+          ) : (
+            <Card className="h-full min-h-[380px] flex items-center justify-center">
+              <CardContent className="text-center max-w-md space-y-3 py-12">
+                <Video className="w-10 h-10 text-emerald-500 mx-auto" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Live Camera Output & Unified Observations
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Enable your camera to see real-time MediaPipe Pose, Hand, and Eye-Iris tracking overlays, record at least 4 seconds, review playback, and generate a full observation & PDF report.
                 </p>
-              </div>
-            </div>
-            <Badge variant="success">Validated Analysis</Badge>
-          </CardHeader>
-          <CardContent className="p-4 sm:p-6 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 bg-white rounded-xl border border-teal-200 shadow-sm space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Movement Stability</span>
-                <span className="font-bold text-sm text-slate-900">
-                  {analysisResult.movement_and_pose?.stability_score !== undefined
-                    ? `${(analysisResult.movement_and_pose.stability_score * 100).toFixed(0)}% Stable`
-                    : `${(analysisResult.data_quality_score * 100).toFixed(0)}% Adequate`}
-                </span>
-                <span className="inline-block text-[10px] font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">
-                  [Implemented CV]
-                </span>
-              </div>
-
-              <div className="p-3 bg-white rounded-xl border border-teal-200 shadow-sm space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Repetition Rhythmicity</span>
-                <span className="font-bold text-sm text-slate-900">
-                  {analysisResult.repetitive_movements?.stereotypy_burst_count !== undefined
-                    ? `${analysisResult.repetitive_movements.stereotypy_burst_count} bursts`
-                    : '0 (Age-Typical)'}
-                </span>
-                <span className="inline-block text-[10px] font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">
-                  [Implemented CV]
-                </span>
-              </div>
-
-              <div className="p-3 bg-white rounded-xl border border-teal-200 shadow-sm space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Gaze Reciprocity</span>
-                <span className="font-bold text-sm text-slate-900">
-                  {obsTags.eyeContact ? 'Observed / Reciprocal' : 'Infrequent Direct Gaze'}
-                </span>
-                <span className="inline-block text-[10px] font-semibold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">
-                  [Assessor Supervised]
-                </span>
-              </div>
-
-              <div className="p-3 bg-white rounded-xl border border-teal-200 shadow-sm space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Joint Attention</span>
-                <span className="font-bold text-sm text-slate-900">
-                  {obsTags.jointAttention ? 'Follows Gaze Prompt' : 'Variable Engagement'}
-                </span>
-                <span className="inline-block text-[10px] font-semibold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">
-                  [Assessor Supervised]
-                </span>
-              </div>
-            </div>
-
-            {/* Scientific Transparency Badge */}
-            <div className="p-3 rounded-xl bg-white border border-slate-200 flex items-start gap-3 text-xs text-slate-600">
-              <Shield className="w-4 h-4 text-teal-600 mt-0.5 flex-shrink-0" />
-              <div>
-                <strong>Scientific Safeguard:</strong> This video pipeline strictly extracts <strong>physical movement dynamics and task response timing</strong>. In accordance with ethical research standards, it <strong>never</strong> attempts to predict or classify autism based on facial appearance, facial symmetry, or emotional expressions.
-              </div>
-            </div>
-
-            {/* Next Steps Link */}
-            {onNavigateToAssessment && (
-              <div className="pt-2 flex justify-end">
-                <Button
-                  variant="primary"
-                  onClick={onNavigateToAssessment}
-                  className="bg-teal-600 hover:bg-teal-700 text-white"
-                >
-                  Proceed to Full Assessment Wizard <Sparkles className="w-4 h-4 ml-2" />
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

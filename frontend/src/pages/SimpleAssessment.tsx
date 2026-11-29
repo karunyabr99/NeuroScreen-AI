@@ -53,7 +53,10 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
   const [familyAsd, setFamilyAsd] = useState<string>('no');
   const [respondent, setRespondent] = useState<string>('family member');
   const [notes, setNotes] = useState<string>('');
-  const [consentGranted, setConsentGranted] = useState<boolean>(true);
+  const [consentGranted, setConsentGranted] = useState<boolean>(false);
+  const [ethicsApprovalRef, setEthicsApprovalRef] = useState<string>('');
+  const [consentVersion, setConsentVersion] = useState<string>('NS-ICF-v1.0');
+  const [syntheticDemoMode, setSyntheticDemoMode] = useState<boolean>(false);
 
   // Step 2: 10 Validated Q-CHAT-10 Items (0 = Typical, 1 = At-Risk)
   const [q1Name, setQ1Name] = useState<number>(0);
@@ -101,6 +104,10 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
             setAgeMonths(current.age_months);
             setBiologicalSex(current.biological_sex);
             setAnonId(current.anonymized_id);
+            setConsentGranted(current.consent_status === 'granted');
+            setEthicsApprovalRef(current.ethics_approval_ref || '');
+            setConsentVersion(current.consent_version || 'NS-ICF-v1.0');
+            setSyntheticDemoMode(Boolean(current.is_synthetic));
           }
         }
       } catch (err) {
@@ -207,28 +214,71 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
     try {
       let patientId = selectedPatientId;
 
-      // 1. Create participant if new
-      if (isNewPatient || !patientId) {
+      // 1. Resolve or create participant profile
+      if (isNewPatient) {
         const newPatient = await api.createPatient({
           anonymized_id: anonId,
           age_months: ageMonths,
           biological_sex: biologicalSex,
           referral_source: referralSource,
           clinical_notes: notes || 'Standardized caregiver screening intake.',
-          consent_status: consentGranted ? 'granted' : 'pending',
+          consent_status: syntheticDemoMode ? 'pending' : (consentGranted ? 'granted' : 'pending'),
+          is_synthetic: syntheticDemoMode,
         });
+        if (!syntheticDemoMode && consentGranted) {
+          await api.updateConsent(newPatient.id, {
+            consent_status: 'granted',
+            guardian_relationship: referralSource || 'Parent / Guardian',
+            ethics_approval_ref: ethicsApprovalRef.trim(),
+            consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
+            notes: 'Informed guardian consent verified prior to questionnaire submission.',
+          });
+        }
         patientId = newPatient.id;
         setSelectedPatientId(patientId);
+      } else {
+        if (!patientId && patients.length > 0) {
+          patientId = patients[0].id;
+          setSelectedPatientId(patientId);
+        }
+        if (!patientId) {
+          // Fallback creation if patient list was empty
+          const fallbackPatient = await api.createPatient({
+            anonymized_id: anonId,
+            age_months: ageMonths,
+            biological_sex: biologicalSex,
+            referral_source: referralSource,
+            clinical_notes: notes || 'Standardized caregiver screening intake.',
+            consent_status: syntheticDemoMode ? 'pending' : 'pending',
+            is_synthetic: syntheticDemoMode,
+          });
+          if (!syntheticDemoMode && consentGranted) {
+            await api.updateConsent(fallbackPatient.id, {
+              consent_status: 'granted',
+              guardian_relationship: referralSource || 'Parent / Guardian',
+              ethics_approval_ref: ethicsApprovalRef.trim(),
+              consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
+              notes: 'Informed guardian consent verified prior to questionnaire submission.',
+            });
+          }
+          patientId = fallbackPatient.id;
+          setSelectedPatientId(patientId);
+        } else {
+          // Ensure existing selected participant has verified consent if guardian checked confirmation
+          const existingPat = patients.find((p) => p.id === patientId);
+          if (existingPat && existingPat.consent_status === 'pending' && !syntheticDemoMode && consentGranted) {
+            await api.updateConsent(existingPat.id, {
+              consent_status: 'granted',
+              guardian_relationship: referralSource || 'Parent / Guardian',
+              ethics_approval_ref: ethicsApprovalRef.trim(),
+              consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
+              notes: 'Informed guardian consent verified prior to questionnaire submission.',
+            });
+          }
+        }
       }
 
-      // 2. Map Q-CHAT-10 questionnaire responses to backend features
-      const qchatScore =
-        q1Name + q2EyeContact + q3PointWants + q4PointShare + q5PretendPlay +
-        q6GazeFollow + q7Comforting + q8FirstWords + q9Gestures + q10Staring;
-
-      const isAtypical = qchatScore >= 3;
-
-      // Behavioral inputs containing exact Q-CHAT items and demographics
+      // 2. Map Q-CHAT-10 questionnaire responses to backend features (no synthetic gaze/audio fabrication)
       const behavioralPayload = {
         a1: q1Name,
         a2: q2EyeContact,
@@ -257,36 +307,13 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
         response_latency_mean_sec: q1Name === 1 ? 4.5 : 2.1,
       };
 
-      // Visual gaze inputs (simulated from video or questionnaire)
-      const visualGazePayload = {
-        fixation_count: isAtypical ? 24 : 45,
-        mean_fixation_duration_ms: isAtypical ? 380.0 : 260.0,
-        social_roi_dwell_percentage: isAtypical ? 32.0 : 68.0,
-        joint_attention_latency_ms: isAtypical ? 1150.0 : 420.0,
-        saccade_mean_amplitude_deg: isAtypical ? 11.2 : 6.8,
-        atypical_scanpath_entropy: isAtypical ? 0.72 : 0.38,
-      };
-
-      // Acoustic prosody inputs
-      const acousticPayload = {
-        fundamental_freq_f0_mean_hz: 250.0,
-        f0_pitch_variability_stdev_hz: isAtypical ? 14.2 : 28.5,
-        vocal_jitter_percent: isAtypical ? 2.1 : 1.1,
-        vocal_shimmer_db: isAtypical ? 0.72 : 0.38,
-        pause_to_speech_ratio: isAtypical ? 0.52 : 0.34,
-        formant_dispersion_hz: 1100.0,
-        speech_rate_syllables_sec: isAtypical ? 2.1 : 3.2,
-      };
-
-      // Execute Screening: Research Model (Paper 1 & 2) or Toddler Stacking model, Observation mode for <12 months
+      // Execute Screening: Eligible audited questionnaire model or under-12m observation-only mode
       const preferredModel = ageMonths < 12 ? 'toddler_qchat' : selectedModel;
 
       const screeningResult = await api.submitScreening({
         patient_id: patientId,
         preferred_model: preferredModel,
         behavioral: behavioralPayload,
-        visual_gaze: visualGazePayload,
-        acoustic_prosody: acousticPayload,
       });
 
       setCompletedSession(screeningResult.session);
@@ -445,7 +472,12 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                   type="radio"
                   name="patMode"
                   checked={isNewPatient}
-                  onChange={() => setIsNewPatient(true)}
+                  onChange={() => {
+                    setIsNewPatient(true);
+                    setSelectedPatientId('');
+                    setSyntheticDemoMode(false);
+                    setAnonId(`CHILD-${Math.floor(1000 + Math.random() * 9000)}`);
+                  }}
                   className="text-teal-600 focus:ring-teal-500"
                 />
                 Register New Child Profile
@@ -456,12 +488,73 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                     type="radio"
                     name="patMode"
                     checked={!isNewPatient}
-                    onChange={() => setIsNewPatient(false)}
+                    onChange={() => {
+                      setIsNewPatient(false);
+                      if (patients.length > 0) {
+                        const first = patients.find((p) => p.id === selectedPatientId) || patients[0];
+                        setSelectedPatientId(first.id);
+                        setAnonId(first.anonymized_id);
+                        setAgeMonths(first.age_months);
+                        setBiologicalSex(first.biological_sex);
+                        if (first.referral_source) setReferralSource(first.referral_source);
+                      }
+                    }}
                     className="text-teal-600 focus:ring-teal-500"
                   />
                   Select Existing Registered Child ({patients.length})
                 </label>
               )}
+            </div>
+
+            {/* Artificial Synthetic Test Cases Bar (Development-Only) */}
+            <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-purple-900">
+                  SYNTHETIC TEST DATA Presets (Isolated Dev Testing Only — Not Clinical Assessments)
+                </span>
+                {syntheticDemoMode && (
+                  <Badge variant="warning">SYNTHETIC TEST DATA ACTIVE (is_synthetic=true)</Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 's8', label: '8m Observation-Only', age: 8, sex: 'Female', vals: [1, 1, 1, 1, 0, 0, 0, 0, 0, 0] },
+                  { id: 's24l', label: '24m Low Pattern (1/10)', age: 24, sex: 'Male', vals: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1] },
+                  { id: 's30h', label: '30m High Pattern (8/10)', age: 30, sex: 'Male', vals: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0] },
+                  { id: 's42', label: '42m Outside Range', age: 42, sex: 'Female', vals: [1, 1, 0, 1, 0, 1, 0, 1, 0, 0] },
+                ].map((tc) => (
+                  <button
+                    key={tc.id}
+                    type="button"
+                    onClick={() => {
+                      setIsNewPatient(true);
+                      setSelectedPatientId('');
+                      setSyntheticDemoMode(true);
+                      setAnonId(`SYN-TEST-${tc.age}M-${Math.floor(100 + Math.random() * 900)}`);
+                      setAgeMonths(tc.age);
+                      setBiologicalSex(tc.sex);
+                      setReferralSource('Developer Synthetic Testing Mode');
+                      setNotes(`SYNTHETIC TEST DATA — ${tc.label}. Not a real clinical assessment.`);
+                      setQ1Name(tc.vals[0]);
+                      setQ2EyeContact(tc.vals[1]);
+                      setQ3PointWants(tc.vals[2]);
+                      setQ4PointShare(tc.vals[3]);
+                      setQ5PretendPlay(tc.vals[4]);
+                      setQ6GazeFollow(tc.vals[5]);
+                      setQ7Comforting(tc.vals[6]);
+                      setQ8FirstWords(tc.vals[7]);
+                      setQ9Gestures(tc.vals[8]);
+                      setQ10Staring(tc.vals[9]);
+                      const opts: Record<string, number> = {};
+                      tc.vals.forEach((v, idx) => { opts[`q${idx + 1}`] = v; });
+                      setSelectedOptions(opts);
+                    }}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white hover:bg-purple-100 text-purple-800 border border-purple-300"
+                  >
+                    {tc.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Existing Patient Dropdown */}
@@ -479,6 +572,10 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                       setAnonId(p.anonymized_id);
                       setAgeMonths(p.age_months);
                       setBiologicalSex(p.biological_sex);
+                      setConsentGranted(p.consent_status === 'granted');
+                      setEthicsApprovalRef(p.ethics_approval_ref || '');
+                      setConsentVersion(p.consent_version || 'NS-ICF-v1.0');
+                      setSyntheticDemoMode(Boolean(p.is_synthetic));
                     }
                   }}
                   className="w-full text-sm font-medium bg-slate-50 border border-slate-300 rounded-lg p-2.5 focus:ring-2 focus:ring-teal-500"
@@ -662,25 +759,76 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
               </div>
             )}
 
-            {/* Informed Consent Requirement */}
-            <div className="p-4 rounded-xl bg-teal-50/60 border border-teal-200 flex items-start gap-3">
-              <input
-                type="checkbox"
-                id="consentCheck"
-                checked={consentGranted}
-                onChange={(e) => setConsentGranted(e.target.checked)}
-                className="mt-1 w-4 h-4 text-teal-600 rounded focus:ring-teal-500"
-              />
-              <label htmlFor="consentCheck" className="text-xs text-teal-900 leading-relaxed cursor-pointer">
-                <strong>{t('consentVerified')}</strong> {t('consentDescription')}
-              </label>
-            </div>
+            {isNewPatient && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  id="syntheticDemoMode"
+                  checked={syntheticDemoMode}
+                  onChange={(e) => setSyntheticDemoMode(e.target.checked)}
+                  className="mt-1 w-4 h-4"
+                />
+                <label htmlFor="syntheticDemoMode" className="text-xs text-amber-900 leading-relaxed cursor-pointer">
+                  <strong>Synthetic Demo Mode</strong> — I am entering fabricated demonstration data only. No real child or family information is included.
+                </label>
+              </div>
+            )}
+            {syntheticDemoMode ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <strong>Demo record only.</strong> This record will be marked synthetic. Use fictional details only. It is not a clinical assessment and does not replace institutional ethics approval or guardian consent for real participants.
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-teal-50/60 border border-teal-200 space-y-3">
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    id="consentCheck"
+                    checked={consentGranted}
+                    onChange={(e) => setConsentGranted(e.target.checked)}
+                    className="mt-1 w-4 h-4 text-teal-600 rounded focus:ring-teal-500"
+                  />
+                  <label htmlFor="consentCheck" className="text-xs text-teal-900 leading-relaxed cursor-pointer">
+                    <strong>{t('consentVerified')}</strong> {t('consentDescription')}
+                  </label>
+                </div>
+                {consentGranted && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 pl-7">
+                    <div>
+                      <label className="block text-[11px] font-bold text-teal-900 mb-1">
+                        Approved Institutional IRB / Ethics Ref (Required):
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={ethicsApprovalRef}
+                        onChange={(e) => setEthicsApprovalRef(e.target.value)}
+                        placeholder="e.g., IRB-2026-NS-01"
+                        className="w-full text-xs bg-white border border-teal-300 rounded-lg px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-teal-900 mb-1">
+                        Consent Form Version:
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={consentVersion}
+                        onChange={(e) => setConsentVersion(e.target.value)}
+                        placeholder="NS-ICF-v1.0"
+                        className="w-full text-xs bg-white border border-teal-300 rounded-lg px-2.5 py-2"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex justify-end pt-2">
               <Button
                 variant="primary"
                 onClick={() => setCurrentStep(2)}
-                disabled={!consentGranted}
+                disabled={!syntheticDemoMode && (!consentGranted || !ethicsApprovalRef.trim())}
                 className="bg-teal-600 hover:bg-teal-700 text-white"
               >
                 Continue to Questionnaire <ArrowRight className="w-4 h-4 ml-2" />
@@ -1142,8 +1290,8 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                   Q-CHAT-10 Responses (Toddler Screener):
                 </h4>
-                <Badge variant={q1Name + q2EyeContact + q3PointWants + q4PointShare + q5PretendPlay + q6GazeFollow + q7Comforting + q8FirstWords + q9Gestures + q10Staring >= 3 ? 'warning' : 'success'}>
-                  Total Flags: {q1Name + q2EyeContact + q3PointWants + q4PointShare + q5PretendPlay + q6GazeFollow + q7Comforting + q8FirstWords + q9Gestures + q10Staring} / 10
+                <Badge variant={q1Name + q2EyeContact + q3PointWants + q4PointShare + q5PretendPlay + q6GazeFollow + q7Comforting + q8FirstWords + q9Gestures + q10Staring >= 4 ? 'warning' : 'success'}>
+                  Total Flags: {q1Name + q2EyeContact + q3PointWants + q4PointShare + q5PretendPlay + q6GazeFollow + q7Comforting + q8FirstWords + q9Gestures + q10Staring} / 10 (Research-based screening — not a diagnosis)
                 </Badge>
               </div>
 

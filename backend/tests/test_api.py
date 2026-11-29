@@ -55,7 +55,14 @@ def test_health_endpoint():
     assert data["ml_engine"]["registered_models_count"] >= 4
 
 def test_feature_catalog():
-    response = client.get("/api/v1/multimodal/features")
+    login = client.post("/api/v1/auth/login", json={
+        "email": "assessor@neuroscreen.ai",
+        "password": "Assessor@12345"
+    })
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    response = client.get("/api/v1/multimodal/features", headers=headers)
     assert response.status_code == 200
     features = response.json()
     assert len(features) == 24
@@ -74,6 +81,15 @@ def test_unauthenticated_requests_rejected():
     resp3 = client.get("/api/v1/screenings/")
     assert resp3.status_code == 401
 
+    resp4 = client.get("/api/v1/multimodal/features")
+    assert resp4.status_code == 401
+
+    resp5 = client.get("/api/v1/explainability/models")
+    assert resp5.status_code == 401
+
+    resp6 = client.post("/api/v1/multimodal/preview", json={})
+    assert resp6.status_code == 401
+
 def test_patient_crud_and_screening_workflow_with_auth():
     """Verify complete authenticated clinical workflow and explainability suspension in uncalibrated mode."""
     # 1. Login as Assessor
@@ -89,6 +105,7 @@ def test_patient_crud_and_screening_workflow_with_auth():
     patient_payload = {
         "age_months": 36,
         "biological_sex": "male",
+        "is_synthetic": True,
         "referral_source": "Pediatric Neurodevelopmental Clinic",
         "clinical_notes": "Referred due to delayed expressive speech and reduced reciprocal gaze.",
         "consent_status": "granted"
@@ -135,7 +152,7 @@ def test_patient_crud_and_screening_workflow_with_auth():
         }
     }
     screen_resp = client.post("/api/v1/screenings/", json=screening_payload, headers=headers)
-    assert screen_resp.status_code == 201
+    assert screen_resp.status_code == 201, f"SCREENING 422 DETAILS: {screen_resp.text}"
     result = screen_resp.json()
 
     # Verify session fields

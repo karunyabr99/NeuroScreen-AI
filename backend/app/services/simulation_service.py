@@ -253,7 +253,7 @@ class SimulationService:
                 clinical_notes=inputs.notes or f"Synthetic simulation profile for {inputs.scenario_name}.",
                 is_synthetic=True, # MANDATORY: Segregated from real ML training
                 consent_status="granted",
-                ethics_approval_ref="IRB-NS-SIMULATION-DEMO",
+                ethics_approval_ref=None,
                 protocol_version="NS-SIM-v1.0",
                 assessor_id=str(current_user.id)
             )
@@ -264,8 +264,12 @@ class SimulationService:
         # 2. Map assessment inputs to feature vector
         feature_vector, modality_features, modalities_present = cls.map_assessment_to_features(inputs)
 
-        # 3. Execute Stacking Ensemble Inference & SHAP Explainability via MLBridge
-        ml_eval = MLBridge.evaluate_screening(feature_vector, model_name="stacking_ensemble")
+        # 3. Execute Stacking Ensemble Inference & SHAP Explainability via MLBridge (Strictly Synthetic Simulation)
+        ml_eval = MLBridge.evaluate_screening(
+            feature_vector,
+            model_name="stacking_ensemble",
+            allow_synthetic_models=True,
+        )
         pred = ml_eval["prediction"]
         shap_exp = ml_eval["shap_explanation"]
         model_status = ml_eval["model_status"]

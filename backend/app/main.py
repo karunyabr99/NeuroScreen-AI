@@ -18,13 +18,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
-from app.core.database import init_db
+from app.core.database import init_db, SessionLocal
 from app.api.v1.router import api_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: initialize database tables
+    # Ensure private media storage directory has restricted permissions before serving
+    media_dir = settings.BASE_DIR / "storage" / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(media_dir, 0o700)
+    except OSError:
+        pass
+
+    # Startup: initialize database tables and fail closed on unsafe production config
     init_db()
+    db = SessionLocal()
+    try:
+        settings.validate_production_security(db=db)
+    finally:
+        db.close()
     yield
     # Shutdown logic (if any)
 
@@ -36,6 +49,9 @@ app = FastAPI(
         "synthesizing psychometric behavioral metrics, ocular gaze dynamics, and acoustic prosody biomarkers "
         "with SHAP and LIME explainability engines."
     ),
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url=f"{settings.API_V1_STR}/openapi.json" if settings.docs_enabled else None,
     lifespan=lifespan
 )
 

@@ -66,15 +66,19 @@ class ScreeningService:
         elif 12 <= patient.age_months <= 36:
             preferred_model = obj_in.preferred_model or "toddler_qchat"
             protocol_version = "v1.0-toddler-qchat-calibrated"
-        else:
+        elif patient.is_synthetic:
             preferred_model = obj_in.preferred_model or "stacking_ensemble"
-            protocol_version = "v1.0-multimodal-research"
+            protocol_version = "v1.0-synthetic-benchmark"
+        else:
+            preferred_model = obj_in.preferred_model or "toddler_qchat"
+            protocol_version = "v1.0-outside-toddler-range"
 
         ml_eval = MLBridge.evaluate_screening(
             feature_vector=feature_vector,
             model_name=preferred_model,
             toddler_dict=toddler_dict,
-            patient_age_months=patient.age_months
+            patient_age_months=patient.age_months,
+            allow_synthetic_models=bool(patient.is_synthetic),
         )
         pred = ml_eval["prediction"]
         shap_exp = ml_eval["shap_explanation"]

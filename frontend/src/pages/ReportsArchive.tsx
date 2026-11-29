@@ -12,7 +12,7 @@ import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { api } from '../services/api';
-import { ScreeningSession, Patient } from '../types';
+import { ScreeningSession, Patient, MediaUploadItem } from '../types';
 import { formatDateTime, downloadBlobAsFile } from '../lib/utils';
 
 interface ReportsArchiveProps {
@@ -25,6 +25,7 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
   onNavigateToAssessment,
 }) => {
   const [sessions, setSessions] = useState<ScreeningSession[]>([]);
+  const [mediaRecords, setMediaRecords] = useState<MediaUploadItem[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -41,6 +42,14 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
         ]);
         setSessions(screenList);
         setPatients(patList);
+
+        const allMedia = await Promise.all(
+          patList.map((p) => api.getPatientMedia(p.id).catch(() => []))
+        );
+        const flatMedia = allMedia
+          .flat()
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        setMediaRecords(flatMedia);
       } catch (err) {
         console.error('Failed to load reports archive:', err);
       } finally {
@@ -67,6 +76,18 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
     }
   };
 
+  const handleDownloadMediaPdf = async (mediaId: string, anonId: string, mediaType: string) => {
+    setDownloadingId(mediaId);
+    try {
+      const blob = await api.downloadMediaReportPdf(mediaId);
+      downloadBlobAsFile(blob, `opencv_${mediaType}_report_${anonId}_${mediaId.slice(0, 8)}.pdf`);
+    } catch (err: any) {
+      alert(`PDF download failed: ${err.message}`);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const filteredSessions = sessions.filter((session) => {
     const patient = getPatient(session.patient_id);
     const anonId = patient ? patient.anonymized_id.toLowerCase() : '';
@@ -81,14 +102,17 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
   });
 
   const getBadge = (tier: string) => {
-    if (tier === 'LOW_LIKELIHOOD') {
-      return <Badge variant="success">Typical Range</Badge>;
+    if (tier === 'LOW_LIKELIHOOD' || tier === 'LOW' || tier === 'LOWER_PREDICTED_RISK') {
+      return <Badge variant="success">Lower Screening Indicator</Badge>;
     }
-    if (tier === 'MODERATE_MONITOR') {
-      return <Badge variant="warning">Monitoring</Badge>;
+    if (tier === 'MODERATE_MONITOR' || tier === 'ELEVATED') {
+      return <Badge variant="warning">Monitoring Recommended</Badge>;
     }
-    if (tier === 'ELEVATED_TRIAGE_RECOMMENDED') {
-      return <Badge variant="danger">Clinical Evaluation</Badge>;
+    if (tier === 'ELEVATED_TRIAGE_RECOMMENDED' || tier === 'HIGH') {
+      return <Badge variant="danger">Follow-Up Suggested</Badge>;
+    }
+    if (tier === 'OBSERVATION_ONLY_UNDER_12M') {
+      return <Badge variant="default">Observation Only (&lt;12m)</Badge>;
     }
     return <Badge variant="default">{tier.replace(/_/g, ' ')}</Badge>;
   };
@@ -148,7 +172,76 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
         </div>
       </div>
 
-      {/* Reports List / Table */}
+      {/* OpenCV Visual Observation Reports */}
+      {mediaRecords.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="text-base font-extrabold text-slate-900">
+            OpenCV Photo & Video Observation Reports ({mediaRecords.length})
+          </h2>
+          <div className="space-y-2.5">
+            {mediaRecords
+              .filter((m) => {
+                const pat = getPatient(m.patient_id);
+                const anonId = pat ? pat.anonymized_id.toLowerCase() : '';
+                const term = searchTerm.toLowerCase();
+                return !term || anonId.includes(term) || m.original_filename.toLowerCase().includes(term);
+              })
+              .map((m) => {
+                const pat = getPatient(m.patient_id);
+                const anonId = pat ? pat.anonymized_id : 'De-identified';
+                return (
+                  <Card key={m.id} className="border-slate-200 hover:border-teal-300 transition-colors shadow-sm">
+                    <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={m.media_type === 'video' ? 'default' : 'success'}>
+                            {m.media_type === 'video' ? 'OpenCV Video' : 'OpenCV Photo'}
+                          </Badge>
+                          <span className="font-extrabold text-slate-900 text-sm">{anonId}</span>
+                          <span className="text-xs text-slate-600">{m.original_filename}</span>
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          {formatDateTime(m.created_at)} • Quality: {m.media_quality_status.replace(/_/g, ' ')} • Context: {m.task_context}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              const blob = await api.downloadCombinedScreeningPdf(m.patient_id);
+                              downloadBlobAsFile(blob, `combined_screening_${anonId}.pdf`);
+                            } catch (err: any) {
+                              alert(`Combined PDF download failed: ${err.message}`);
+                            }
+                          }}
+                          className="text-xs"
+                        >
+                          Combined PDF
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => handleDownloadMediaPdf(m.id, anonId, m.media_type)}
+                          isLoading={downloadingId === m.id}
+                          className="bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5 mr-1.5" /> Observation PDF
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
+      {/* Questionnaire Reports List / Table */}
+      <h2 className="text-base font-extrabold text-slate-900">
+        Questionnaire & Screening Summary Reports ({filteredSessions.length})
+      </h2>
       {isLoading ? (
         <div className="py-20 text-center space-y-2">
           <div className="w-8 h-8 border-2 border-teal-600 border-t-transparent rounded-full animate-spin mx-auto" />

@@ -43,7 +43,8 @@ class MLBridge:
         feature_vector: np.ndarray,
         model_name: str = "stacking_ensemble",
         toddler_dict: Optional[Dict[str, Any]] = None,
-        patient_age_months: Optional[int] = None
+        patient_age_months: Optional[int] = None,
+        allow_synthetic_models: bool = False,
     ) -> Dict[str, Any]:
         """
         Execute prediction and explainability analysis with strict age gating:
@@ -214,6 +215,39 @@ class MLBridge:
                 "model_status": model_status,
                 "shap_explanation": shap_explanation,
                 "lime_explanation": lime_explanation
+            }
+
+        if not allow_synthetic_models and (
+            ModelRegistry.is_synthetic_model(model_name)
+            or (model_name == "random_forest" and (patient_age_months is None or patient_age_months > 36 or toddler_dict is None))
+        ):
+            from ml_engine.interfaces.base_model import ModelPredictionResult
+            blocked_pred = ModelPredictionResult(
+                predicted_probability=None,
+                is_calibrated=False,
+                risk_tier="INELIGIBLE_SYNTHETIC_MODEL_BLOCKED",
+                confidence_interval={"lower": 0.0, "upper": 0.0},
+                status_message=(
+                    f"Model '{model_name}' is trained on synthetic benchmark data or lacks verified real clinical weights "
+                    "and is strictly blocked from generating predictions for real participants."
+                ),
+                metadata={"blocked_model": model_name, "synthetic_model_blocked": True},
+            )
+            model_status = ModelRegistry.get_model_status(model_name)
+            suspended = lambda m: {
+                "method": m,
+                "base_value": 0.5,
+                "prediction_value": None,
+                "is_calibrated": False,
+                "status": "EXPLAINABILITY_SUSPENDED_MODEL_UNCALIBRATED",
+                "feature_importances": [],
+                "summary_narrative": blocked_pred.status_message,
+            }
+            return {
+                "prediction": blocked_pred,
+                "model_status": model_status,
+                "shap_explanation": suspended("SHAP"),
+                "lime_explanation": suspended("LIME"),
             }
 
         model = ModelRegistry.get_model(model_name)

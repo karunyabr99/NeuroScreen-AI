@@ -177,6 +177,7 @@ def test_screening_api_end_to_end_infant_and_toddler(client, db):
         "biological_sex": "male",
         "referral_source": "Pediatric Clinic",
         "clinical_notes": "Well-child routine checkup.",
+        "is_synthetic": True,
         "consent_status": "granted"
     })
     assert infant_resp.status_code == 201
@@ -190,7 +191,7 @@ def test_screening_api_end_to_end_infant_and_toddler(client, db):
             "a6": 0, "a7": 0, "a8": 0, "a9": 0, "a10": 0
         }
     })
-    assert infant_screen.status_code in [200, 201]
+    assert infant_screen.status_code in [200, 201], f"INFANT SCREENING DETAILS: {infant_screen.text}"
     infant_session = infant_screen.json()["session"]
     assert infant_session["risk_tier"] == "OBSERVATION_ONLY_UNDER_12M"
     assert infant_session["composite_risk_score"] is None
@@ -202,6 +203,7 @@ def test_screening_api_end_to_end_infant_and_toddler(client, db):
         "biological_sex": "female",
         "referral_source": "Parent Self-Referral",
         "clinical_notes": "Speech pacing evaluation.",
+        "is_synthetic": True,
         "consent_status": "granted"
     })
     assert toddler_resp.status_code == 201

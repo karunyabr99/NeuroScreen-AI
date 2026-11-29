@@ -25,11 +25,15 @@ class Patient(Base):
     consent_status = Column(String(30), default="pending", nullable=False) # "granted", "pending", "withdrawn", "declined"
     assent_status = Column(String(30), default="not_applicable", nullable=False) # "granted", "declined", "not_applicable"
     guardian_relationship = Column(String(50), nullable=True) # "Parent", "Legal Guardian", "Authorized Foster Caregiver"
-    ethics_approval_ref = Column(String(100), default="IRB-NS-2026-ETHICS-04", nullable=False)
+    ethics_approval_ref = Column(String(100), default=None, nullable=True)
     protocol_version = Column(String(50), default="NS-DATA-COLL-v1.0", nullable=False)
     consent_date = Column(DateTime, nullable=True)
+    consent_granted_by = Column(String(150), nullable=True)
+    consent_version = Column(String(50), nullable=True)
     consent_withdrawn_at = Column(DateTime, nullable=True)
     assessor_id = Column(String(64), nullable=True)
+    clinic_id = Column(String(64), nullable=False, default="CLINIC-DEFAULT", index=True)
+    legal_hold = Column(Boolean, default=False, nullable=False)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

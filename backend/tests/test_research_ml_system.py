@@ -26,7 +26,18 @@ DATASET_PATH = Path(__file__).resolve().parent.parent.parent / "ml_engine" / "da
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    test_client = TestClient(app)
+    login = test_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "researcher@neuroscreen.ai",
+            "password": "Researcher@12345",
+        },
+    )
+    assert login.status_code == 200, f"Researcher login failed: {login.text}"
+    token = login.json()["access_token"]
+    test_client.headers.update({"Authorization": f"Bearer {token}"})
+    yield test_client
 
 
 @pytest.fixture(scope="module")

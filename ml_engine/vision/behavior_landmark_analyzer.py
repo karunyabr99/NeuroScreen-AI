@@ -91,6 +91,7 @@ class BehaviorLandmarkAnalyzer:
         iris_frames = 0
         left_iris_positions = []
         right_iris_positions = []
+        last_timestamp_ms = -1
 
         total_hands = 0
         total_pose_landmarks = 0
@@ -119,14 +120,16 @@ class BehaviorLandmarkAnalyzer:
                 if not ok:
                     break
 
-                if frame_no % sample_every == 0:
+                if frame is not None and frame.size > 0 and frame_no % sample_every == 0:
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     image = mp.Image(
                         image_format=mp.ImageFormat.SRGB,
                         data=rgb
                     )
 
-                    timestamp_ms = int(frame_no * 1000 / fps)
+                    raw_ts_ms = int(frame_no * 1000 / fps)
+                    timestamp_ms = max(raw_ts_ms, last_timestamp_ms + 1)
+                    last_timestamp_ms = timestamp_ms
 
                     pose_result = pose_detector.detect_for_video(
                         image, timestamp_ms
@@ -212,32 +215,19 @@ class BehaviorLandmarkAnalyzer:
                 "total_landmarks_detected": total_face_landmarks
             },
             "eye_gaze_estimation": {
-            "status": "experimental_geometric_measurement",
-            "frames_with_iris_measurements": iris_frames,
-            "left_eye_normalized_position_mean": (
-                round(sum(left_iris_positions) / len(left_iris_positions), 4)
-                  if left_iris_positions else None
-            ),
-            "right_eye_normalized_position_mean": (
-                round(sum(right_iris_positions) / len(right_iris_positions), 4)
-                  if right_iris_positions else None
-            ),
-            "clinical_gaze_estimation": False
-        },
+                "status": "experimental_geometric_measurement",
+                "frames_with_iris_measurements": iris_frames,
+                "left_eye_normalized_position_mean": (
+                    round(sum(left_iris_positions) / len(left_iris_positions), 4)
+                    if left_iris_positions else None
+                ),
+                "right_eye_normalized_position_mean": (
+                    round(sum(right_iris_positions) / len(right_iris_positions), 4)
+                    if right_iris_positions else None
+                ),
+                "clinical_gaze_estimation": False
+            },
             "gesture_recognition": "not_implemented",
-            "eye_gaze_estimation": {
-    "status": "experimental_geometric_measurement",
-    "frames_with_iris_measurements": iris_frames,
-    "left_eye_normalized_position_mean": (
-        round(sum(left_iris_positions) / len(left_iris_positions), 4)
-        if left_iris_positions else None
-    ),
-    "right_eye_normalized_position_mean": (
-        round(sum(right_iris_positions) / len(right_iris_positions), 4)
-        if right_iris_positions else None
-    ),
-    "clinical_gaze_estimation": False
-},
             "object_detection": "not_implemented",
             "clinical_interpretation": "not_performed",
             "disclaimer": (

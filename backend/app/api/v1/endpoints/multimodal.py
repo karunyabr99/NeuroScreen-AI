@@ -1,8 +1,9 @@
 from typing import Dict, Any, List
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.api.deps import require_roles, PUBLIC_SESSION_ROLE
 from app.services.ml_bridge import MLBridge
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))])
 
 @router.get("/features", summary="Multimodal Feature Catalog & Research Specifications")
 def get_feature_catalog() -> List[Dict[str, Any]]:

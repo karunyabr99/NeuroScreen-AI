@@ -1,8 +1,9 @@
 from typing import List, Dict, Any
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.api.deps import require_roles, PUBLIC_SESSION_ROLE
 from app.services.ml_bridge import MLBridge
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))])
 
 @router.get("/models", summary="Inspect Registered ML & Deep Learning Models")
 def list_registered_models() -> List[Dict[str, Any]]:

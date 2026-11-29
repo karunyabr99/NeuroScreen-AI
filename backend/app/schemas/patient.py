@@ -13,31 +13,38 @@ class PatientBase(BaseModel):
     consent_status: str = Field(default="pending", description="'granted', 'pending', 'withdrawn', or 'declined'")
     assent_status: str = Field(default="not_applicable", description="'granted', 'declined', or 'not_applicable'")
     guardian_relationship: Optional[str] = Field(default="Parent", description="Relationship of consenting guardian")
-    ethics_approval_ref: str = Field(default="IRB-NS-2026-ETHICS-04", description="Institutional ethics approval protocol reference")
+    ethics_approval_ref: Optional[str] = Field(default=None, description="Verified institutional ethics protocol reference, if applicable")
     protocol_version: str = Field(default="NS-DATA-COLL-v1.0", description="Data collection research protocol version")
 
-class PatientCreate(PatientBase):
-    anonymized_id: Optional[str] = Field(default=None, description="Optional custom ID (e.g. NS-2026-XXXX); auto-generated if omitted")
-    consent_date: Optional[datetime] = None
+class PatientCreate(BaseModel):
+    age_months: int = Field(..., ge=0, le=360)
+    biological_sex: str
+    referral_source: str = "Clinic"
+    clinical_notes: Optional[str] = None
+    anonymized_id: Optional[str] = None
     assessor_id: Optional[str] = None
+    clinic_id: Optional[str] = None
+    is_synthetic: bool = Field(default=False, description="Explicitly identifies synthetic demonstration or test records")
+
 
 class PatientUpdate(BaseModel):
     age_months: Optional[int] = None
     biological_sex: Optional[str] = None
     referral_source: Optional[str] = None
     clinical_notes: Optional[str] = None
-    consent_status: Optional[str] = None
-    assent_status: Optional[str] = None
-    guardian_relationship: Optional[str] = None
-    ethics_approval_ref: Optional[str] = None
-    protocol_version: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
 
 class PatientResponse(PatientBase):
     id: str
     anonymized_id: str
     consent_date: Optional[datetime] = None
+    consent_granted_by: Optional[str] = None
+    consent_version: Optional[str] = None
     consent_withdrawn_at: Optional[datetime] = None
     assessor_id: Optional[str] = None
+    clinic_id: Optional[str] = None
+    legal_hold: bool = False
     created_at: datetime
     updated_at: datetime
 

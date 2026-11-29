@@ -1,9 +1,9 @@
-from typing import List, Optional
+from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_roles
+from app.api.deps import get_db, require_roles, PUBLIC_SESSION_ROLE
 from app.models.user import User
 from app.schemas.media import (
     MediaUploadResponse,
@@ -19,7 +19,7 @@ router = APIRouter()
     "/upload",
     response_model=MediaUploadResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Upload Child Video or Photograph (Administrator & Assessor Only)"
+    summary="Upload Child Video or Photograph (Authorized Staff or Private Session)"
 )
 async def upload_child_media(
     patient_id: str = Form(..., description="De-identified participant UUID"),
@@ -29,7 +29,7 @@ async def upload_child_media(
     session_id: Optional[str] = Form(default=None, description="Screening session UUID"),
     file: UploadFile = File(..., description="Binary video or image file"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["Administrator", "Assessor"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", PUBLIC_SESSION_ROLE]))
 ):
     """
     Secure intake endpoint for research participant video and image media.
@@ -50,39 +50,39 @@ async def upload_child_media(
 @router.get(
     "/patient/{patient_id}",
     response_model=List[MediaUploadResponse],
-    summary="List Media for Participant (Authorized Roles)"
+    summary="List Media for Participant (Authorized Roles or Session Owner)"
 )
 def list_patient_media(
     patient_id: str,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """Retrieves all media uploads associated with the specified participant."""
-    return MediaService.get_patient_media(db=db, patient_id=patient_id)
+    return MediaService.get_patient_media(db=db, patient_id=patient_id, current_user=current_user)
 
 
 @router.get(
     "/{media_id}",
     response_model=MediaUploadResponse,
-    summary="Get Media Metadata & Analysis (Authorized Roles)"
+    summary="Get Media Metadata & Analysis (Authorized Roles or Session Owner)"
 )
 def get_media_details(
     media_id: str,
     db: Session = Depends(get_db),
-    _user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """Retrieves metadata and current behavioral analysis results for a specific media upload."""
-    return MediaService.get_media_by_id(db=db, media_id=media_id)
+    return MediaService.get_media_by_id(db=db, media_id=media_id, current_user=current_user)
 
 
 @router.get(
     "/{media_id}/stream",
-    summary="Secure Authenticated Media Stream (Authorized Roles)"
+    summary="Secure Authenticated Media Stream (Authorized Roles or Session Owner)"
 )
 def stream_media(
     media_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """
     Streams media content directly through an authenticated gateway.
@@ -95,13 +95,13 @@ def stream_media(
 @router.post(
     "/{media_id}/analyze",
     response_model=MediaAnalysisResponse,
-    summary="Execute CV Behavioral Analysis (Authorized Roles)"
+    summary="Execute CV Behavioral Analysis (Authorized Roles or Session Owner)"
 )
 def analyze_media(
     media_id: str,
     payload: MediaAnalysisTriggerRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """
     Executes task-specific behavioral computer vision analysis on video or photo.
@@ -119,12 +119,12 @@ def analyze_media(
 @router.get(
     "/{media_id}/screening-synthesis",
     response_model=MultimodalVideoScreeningResponse,
-    summary="Synthesize Multimodal Video Screening (Authorized Roles)"
+    summary="Synthesize Multimodal Video Screening (Authorized Roles or Session Owner)"
 )
 def get_multimodal_screening_synthesis(
     media_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """
     Synthesizes objective video-derived behavioral features with developmental milestones,
@@ -134,6 +134,58 @@ def get_multimodal_screening_synthesis(
         db=db,
         media_id=media_id,
         current_user=current_user
+    )
+
+
+@router.get(
+    "/{media_id}/pdf",
+    summary="Download OpenCV Observation PDF Report (Authorized Roles or Session Owner)"
+)
+def download_media_observation_pdf(
+    media_id: str,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
+):
+    """
+    Generates and streams a real PDF observation report derived strictly from stored
+    OpenCV / MediaPipe / YOLO visual measurements, missing data notes, and ethical disclaimers.
+    """
+    pdf_bytes, filename = MediaService.generate_observation_pdf(
+        db=db,
+        media_id=media_id,
+        current_user=current_user,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post(
+    "/live-probe",
+    summary="Live Camera Visual Tracking Landmark Probe (Authorized Roles or Session Owner)"
+)
+async def probe_live_camera_frame(
+    patient_id: str = Form(..., description="De-identified participant UUID"),
+    task_context: str = Form(default="live_video_assessment"),
+    file: UploadFile = File(..., description="Single JPEG/PNG webcam snapshot"),
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE])),
+):
+    """
+    Runs transient OpenCV quality check + MediaPipe Pose, Hand, Face/Iris, and YOLO11n
+    detections on a webcam snapshot for real-time overlay display without saving images on disk.
+    """
+    return MediaService.probe_live_frame(
+        db=db,
+        patient_id=patient_id,
+        file=file,
+        task_context=task_context,
+        current_user=current_user,
     )
 
 

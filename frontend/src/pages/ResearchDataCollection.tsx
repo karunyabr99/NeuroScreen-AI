@@ -92,15 +92,27 @@ export const ResearchDataCollection: React.FC<ResearchDataCollectionProps> = ({
   }, [selectedPatientId]);
 
   const handleGrantConsent = async () => {
-    if (!selectedPatientId) return;
+    if (!selectedPatientId || !selectedPatient) return;
+    if (!selectedPatient.is_synthetic && !selectedPatient.ethics_approval_ref) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Real participants require a verified institutional ethics/IRB protocol reference before granting consent.',
+      });
+      return;
+    }
     try {
       const updated = await api.updateConsent(selectedPatientId, {
         consent_status: 'granted',
         assent_status: (selectedPatient?.age_months || 0) >= 84 ? 'granted' : 'not_applicable',
-        guardian_relationship: 'Parent / Legal Guardian',
-        ethics_approval_ref: 'IRB-NS-2026-ETHICS-04',
+        guardian_relationship: selectedPatient.guardian_relationship || 'Parent / Legal Guardian',
+        ethics_approval_ref: selectedPatient.is_synthetic
+          ? 'DEV-SYNTHETIC-TEST-MODE'
+          : selectedPatient.ethics_approval_ref,
         protocol_version: 'NS-DATA-COLL-v1.0',
-        notes: 'Informed guardian consent verified and recorded by assessor.'
+        consent_version: 'NS-ICF-v1.0',
+        notes: selectedPatient.is_synthetic
+          ? 'Synthetic demo consent status for software testing only.'
+          : 'Guardian consent verified under institutional ethics protocol.',
       });
       setPatients(patients.map((p) => (p.id === updated.id ? updated : p)));
       setStatusMessage({ type: 'success', text: 'Informed consent successfully granted and recorded in audit log.' });
@@ -277,7 +289,7 @@ export const ResearchDataCollection: React.FC<ResearchDataCollectionProps> = ({
                 Participant Selection & Research Consent Governance
               </CardTitle>
               <CardDescription className="text-xs text-slate-500 mt-0.5">
-                De-identified Research Identifier Scheme • Protocol NS-DATA-COLL-v1.0 • IRB-NS-2026-ETHICS-04
+                Prototype research workspace • Institutional ethics approval: Not verified
               </CardDescription>
             </div>
 
@@ -340,7 +352,7 @@ export const ResearchDataCollection: React.FC<ResearchDataCollectionProps> = ({
                   {selectedPatient.is_synthetic ? (
                     <span className="text-purple-700 font-bold">Synthetic Development Benchmark</span>
                   ) : (
-                    <span className="text-emerald-700 font-bold">Real Clinical Research Cohort</span>
+                    <span className="text-amber-700 font-bold">Real Participant — Intake Disabled</span>
                   )}
                 </p>
                 <p className="text-[10px] text-slate-400">Referral: {selectedPatient.referral_source}</p>
@@ -348,14 +360,18 @@ export const ResearchDataCollection: React.FC<ResearchDataCollectionProps> = ({
 
               {/* Consent Actions */}
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-center gap-2">
-                {selectedPatient.consent_status !== 'granted' ? (
+                {selectedPatient.is_synthetic && selectedPatient.consent_status !== 'granted' ? (
                   <Button variant="primary" size="sm" onClick={handleGrantConsent}>
-                    <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Grant Guardian Consent
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Enable Demo Consent
                   </Button>
-                ) : (
+                ) : selectedPatient.consent_status === 'granted' ? (
                   <Button variant="outline" size="sm" onClick={handleWithdrawConsent} className="text-rose-600 hover:text-rose-700">
                     <ShieldAlert className="w-3.5 h-3.5 mr-1" /> Withdraw Consent
                   </Button>
+                ) : (
+                  <p className="text-amber-700 font-medium">
+                    Real participant consent must be verified through the institution-approved process. This prototype cannot grant it.
+                  </p>
                 )}
               </div>
             </div>
@@ -372,9 +388,9 @@ export const ResearchDataCollection: React.FC<ResearchDataCollectionProps> = ({
           <div className="text-xs text-amber-900 space-y-1">
             <h4 className="font-bold">Real Participant Data Intake Is Strictly Blocked</h4>
             <p>
-              Under Research Protocol <strong>NS-DATA-COLL-v1.0</strong> and Institutional Ethics Approval <strong>IRB-NS-2026-ETHICS-04</strong>,
-              data intake is halted until signed guardian informed consent is verified and recorded.
-              Click &quot;Grant Guardian Consent&quot; above once consent documentation is validated.
+              Institutional ethics approval has not been verified for this prototype.
+              Real participant data intake remains blocked. Do not collect or upload real-child data through this prototype.
+              Obtain institutional review and follow the approved guardian-consent process before any research data collection.
             </p>
           </div>
         </div>

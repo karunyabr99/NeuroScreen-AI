@@ -8,7 +8,7 @@ import { ShapWaterfallChart } from '../components/explainability/ShapWaterfallCh
 import { LimeFeatureBar } from '../components/explainability/LimeFeatureBar';
 import { ModalityDistribution } from '../components/explainability/ModalityDistribution';
 import { ModelStatusCard } from '../components/explainability/ModelStatusCard';
-import { formatDateTime, formatRiskTier } from '../lib/utils';
+import { formatDateTime, formatRiskTier, downloadBlobAsFile } from '../lib/utils';
 import {
   Activity,
   ArrowLeft,
@@ -60,14 +60,7 @@ export const ResultsDetail: React.FC<ResultsDetailProps> = ({ sessionId, onBack 
     setIsDownloadingPdf(true);
     try {
       const blob = await api.downloadReportPdf(sessionId);
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `research_screening_summary_${sessionId.substring(0, 8)}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      downloadBlobAsFile(blob, `research_screening_summary_${sessionId.substring(0, 8)}.pdf`);
     } catch (err: any) {
       alert("PDF download failed: " + err.message);
     } finally {
