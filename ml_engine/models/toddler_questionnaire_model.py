@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import joblib
 
-from ml_engine.config import WEIGHTS_DIR
+from ml_engine.config import get_weights_dir, get_datasets_dir
 from ml_engine.interfaces.base_model import BaseMultimodalModel, ModelPredictionResult
 
 
@@ -46,9 +46,10 @@ class ToddlerQuestionnaireModel(BaseMultimodalModel):
         metadata_filename: str = "toddler_model_metadata.json"
     ):
         super().__init__(name="Toddler Q-CHAT Stacking Ensemble (12-36 Months)", version="1.0.0")
-        self.weights_path = WEIGHTS_DIR / weights_filename
-        self.preprocessor_path = WEIGHTS_DIR / preprocessor_filename
-        self.metadata_path = WEIGHTS_DIR / metadata_filename
+        weights_dir = get_weights_dir()
+        self.weights_path = weights_dir / weights_filename
+        self.preprocessor_path = weights_dir / preprocessor_filename
+        self.metadata_path = weights_dir / metadata_filename
 
         self.estimator: Optional[Any] = None
         self.preprocessor: Optional[Any] = None
@@ -278,8 +279,7 @@ class ToddlerQuestionnaireModel(BaseMultimodalModel):
             import shap
 
             dataset_path = (
-                Path(__file__).resolve().parents[1]
-                / "datasets"
+                get_datasets_dir()
                 / "toddler_autism_dataset_july_2018.csv"
             )
 

@@ -226,10 +226,25 @@ export const CombinedScreeningPage: React.FC<CombinedScreeningPageProps> = ({
     api.getCombinedModelAudit().then(setModelAudit).catch(() => setModelAudit([]));
   }, []);
 
+  const isConsented = selectedPatient?.consent_status === 'granted';
+  const canAccessCombined = Boolean(
+    selectedPatient &&
+      selectedPatient.consent_status !== 'withdrawn' &&
+      (isConsented || selectedPatient.is_synthetic)
+  );
+  const eligibleModels = modelAudit.filter((m) => m.eligible_for_screening_support);
+
   const refreshParticipantContext = async (patient: Patient | null, sessionId?: string) => {
     if (!patient) {
       setPatientMedia([]);
       setReport(null);
+      return;
+    }
+    const allowed = patient.consent_status !== 'withdrawn' && (patient.consent_status === 'granted' || patient.is_synthetic);
+    if (!allowed) {
+      setPatientMedia([]);
+      setReport(null);
+      setIsLoadingReport(false);
       return;
     }
     setIsLoadingReport(true);
@@ -257,13 +272,10 @@ export const CombinedScreeningPage: React.FC<CombinedScreeningPageProps> = ({
   const allAnswered = answeredCount === 10;
   const currentQchatScore = QCHAT_ITEMS.reduce((acc, q) => acc + (answers[q.key] ?? 0), 0);
 
-  const isConsented = selectedPatient?.consent_status === 'granted';
-  const eligibleModels = modelAudit.filter((m) => m.eligible_for_screening_support);
-
   const handleSubmitQuestionnaire = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPatient || !isConsented) {
-      setErrorMsg('Verified guardian consent is required before submitting developmental questionnaires.');
+    if (!selectedPatient || !canAccessCombined) {
+      setErrorMsg('Verified guardian consent is required before submitting developmental questionnaires for real participants.');
       return;
     }
     if (!allAnswered) {
@@ -310,7 +322,8 @@ export const CombinedScreeningPage: React.FC<CombinedScreeningPageProps> = ({
     setIsDownloadingPdf(true);
     setErrorMsg(null);
     try {
-      const blob = await api.downloadCombinedScreeningPdf(selectedPatient.id);
+      const activeSessionId = report?.eligible_ml_model_output_and_explanation?.session_id;
+      const blob = await api.downloadCombinedScreeningPdf(selectedPatient.id, activeSessionId);
       downloadBlobAsFile(blob, `combined_screening_${selectedPatient.anonymized_id}.pdf`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'PDF download failed.');
@@ -356,7 +369,7 @@ export const CombinedScreeningPage: React.FC<CombinedScreeningPageProps> = ({
           <button
             type="button"
             onClick={handleDownloadPdf}
-            disabled={!selectedPatient || isDownloadingPdf || !isConsented}
+            disabled={!selectedPatient || isDownloadingPdf || !canAccessCombined}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-xs font-bold shadow-xs"
           >
             <Download className="w-4 h-4" />
@@ -740,7 +753,7 @@ export const CombinedScreeningPage: React.FC<CombinedScreeningPageProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    disabled={!isConsented || !allAnswered || isSubmittingQ}
+                    disabled={!canAccessCombined || !allAnswered || isSubmittingQ}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-xs font-bold"
                   >
                     {isSubmittingQ && <RotateCw className="w-4 h-4 animate-spin" />}

@@ -3,7 +3,7 @@ from typing import List, Optional
 import numpy as np
 import xgboost as xgb
 
-from ml_engine.config import FEATURE_NAMES, WEIGHTS_DIR
+from ml_engine.config import FEATURE_NAMES, get_weights_dir
 from ml_engine.interfaces.base_model import BaseMultimodalModel, ModelPredictionResult
 
 class XGBoostScreeningModel(BaseMultimodalModel):
@@ -13,7 +13,7 @@ class XGBoostScreeningModel(BaseMultimodalModel):
 
     def __init__(self, checkpoint_filename: str = "xgb_multimodal.json"):
         super().__init__(name="XGBoost Multimodal Screener", version="1.0.0")
-        self.weights_path = WEIGHTS_DIR / checkpoint_filename
+        self.weights_path = get_weights_dir() / checkpoint_filename
         self.booster: Optional[xgb.Booster] = None
         self._check_and_load_checkpoint()
 

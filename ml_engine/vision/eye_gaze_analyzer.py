@@ -6,6 +6,7 @@ import mediapipe as mp
 import numpy as np
 from sklearn.linear_model import Ridge
 
+from ml_engine.config import get_vision_models_dir
 from ml_engine.vision.video_input import VideoInputProcessor
 
 
@@ -29,7 +30,14 @@ class EyeGazeObservationAnalyzer:
     """
 
     PIPELINE_VERSION = "eye-gaze-obs-v1.0"
-    MODEL_PATH = Path(__file__).resolve().parent / "models" / "face_landmarker.task"
+    _DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models" / "face_landmarker.task"
+    MODEL_PATH = _DEFAULT_MODEL_PATH
+
+    @classmethod
+    def get_model_path(cls) -> Path:
+        if cls.MODEL_PATH != cls._DEFAULT_MODEL_PATH:
+            return Path(cls.MODEL_PATH)
+        return get_vision_models_dir() / "face_landmarker.task"
 
     # Official MediaPipe FaceLandmarksConnections indices (anatomical subject left/right)
     LEFT_EYE_CONTOUR = [249, 263, 362, 373, 374, 380, 381, 382, 384, 385, 386, 387, 388, 390, 398, 466]
@@ -476,14 +484,15 @@ class EyeGazeObservationAnalyzer:
                 "ethical_safeguards": cls.get_ethical_safeguards(),
             }
 
-        if not cls.MODEL_PATH.is_file():
+        face_model_path = cls.get_model_path()
+        if not face_model_path.is_file():
             return {
                 "status": "failed",
                 "pipeline_version": cls.PIPELINE_VERSION,
                 "processing_errors": [{
                     "stage": "model_loading",
                     "error_code": "FACE_MODEL_MISSING",
-                    "message": f"MediaPipe Face Landmarker model missing: {cls.MODEL_PATH}",
+                    "message": f"MediaPipe Face Landmarker model missing: {face_model_path}",
                 }],
                 "per_frame": [],
                 "ethical_safeguards": cls.get_ethical_safeguards(),
@@ -496,7 +505,7 @@ class EyeGazeObservationAnalyzer:
         effective_sampling_fps = (n_frames / duration_sec) if duration_sec > 0 else float(sample_fps)
 
         face_options = mp.tasks.vision.FaceLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_path=str(cls.MODEL_PATH)),
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(face_model_path)),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_faces=1,
             min_face_detection_confidence=0.35,

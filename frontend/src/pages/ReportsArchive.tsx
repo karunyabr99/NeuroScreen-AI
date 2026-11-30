@@ -11,6 +11,7 @@ import {
 import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
+import { Alert } from '../components/ui/Alert';
 import { api } from '../services/api';
 import { ScreeningSession, Patient, MediaUploadItem } from '../types';
 import { formatDateTime, downloadBlobAsFile } from '../lib/utils';
@@ -31,10 +32,12 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [filterTier, setFilterTier] = useState<string>('ALL');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadReports() {
       setIsLoading(true);
+      setError(null);
       try {
         const [screenList, patList] = await Promise.all([
           api.listScreenings(),
@@ -50,8 +53,9 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
           .flat()
           .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
         setMediaRecords(flatMedia);
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to load reports archive:', err);
+        setError(err?.message || 'Unable to load assessment reports archive.');
       } finally {
         setIsLoading(false);
       }
@@ -65,12 +69,13 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
 
   const handleDownload = async (sessionId: string, anonId: string) => {
     setDownloadingId(sessionId);
+    setError(null);
     try {
       const blob = await api.downloadReportPdf(sessionId);
       const filename = `screening_report_${anonId}_${sessionId.slice(0, 8)}.pdf`;
       downloadBlobAsFile(blob, filename);
     } catch (err: any) {
-      alert(`PDF download failed: ${err.message}`);
+      setError(`PDF download failed: ${err?.message || 'Unknown error'}`);
     } finally {
       setDownloadingId(null);
     }
@@ -78,14 +83,24 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
 
   const handleDownloadMediaPdf = async (mediaId: string, anonId: string, mediaType: string) => {
     setDownloadingId(mediaId);
+    setError(null);
     try {
       const blob = await api.downloadMediaReportPdf(mediaId);
       downloadBlobAsFile(blob, `opencv_${mediaType}_report_${anonId}_${mediaId.slice(0, 8)}.pdf`);
     } catch (err: any) {
-      alert(`PDF download failed: ${err.message}`);
+      setError(`Observation PDF download failed: ${err?.message || 'Unknown error'}`);
     } finally {
       setDownloadingId(null);
     }
+  };
+
+  const matchesFilterTier = (tier: string): boolean => {
+    if (filterTier === 'ALL') return true;
+    if (filterTier === 'LOW') return tier === 'LOW' || tier === 'LOW_LIKELIHOOD' || tier === 'LOWER_PREDICTED_RISK';
+    if (filterTier === 'MODERATE') return tier === 'MODERATE_MONITOR' || tier === 'ELEVATED';
+    if (filterTier === 'HIGH') return tier === 'HIGH' || tier === 'ELEVATED_TRIAGE_RECOMMENDED';
+    if (filterTier === 'OBSERVATION') return tier === 'OBSERVATION_ONLY_UNDER_12M' || tier === 'OUTSIDE_VALIDATED_AGE_RANGE';
+    return tier === filterTier;
   };
 
   const filteredSessions = sessions.filter((session) => {
@@ -95,8 +110,7 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
       anonId.includes(searchTerm.toLowerCase()) ||
       session.id.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesFilter =
-      filterTier === 'ALL' || session.risk_tier === filterTier;
+    const matchesFilter = matchesFilterTier(session.risk_tier);
 
     return matchesSearch && matchesFilter;
   });
@@ -143,6 +157,12 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
         </Button>
       </div>
 
+      {error && (
+        <Alert variant="danger" title="Report Retrieval / Download Error">
+          {error}
+        </Alert>
+      )}
+
       {/* Search & Filter Bar */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-sm">
         <div className="relative w-full sm:w-72">
@@ -165,9 +185,10 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
             className="text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 focus:ring-2 focus:ring-teal-500"
           >
             <option value="ALL">All Outcomes ({sessions.length})</option>
-            <option value="LOW_LIKELIHOOD">Typical Range</option>
-            <option value="MODERATE_MONITOR">Monitoring Recommended</option>
-            <option value="ELEVATED_TRIAGE_RECOMMENDED">Evaluation Recommended</option>
+            <option value="LOW">Lower Screening Indicator</option>
+            <option value="MODERATE">Monitoring Recommended</option>
+            <option value="HIGH">Follow-Up Suggested</option>
+            <option value="OBSERVATION">Observation / Age-Gated</option>
           </select>
         </div>
       </div>
@@ -209,11 +230,12 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
                           variant="outline"
                           size="sm"
                           onClick={async () => {
+                            setError(null);
                             try {
                               const blob = await api.downloadCombinedScreeningPdf(m.patient_id);
                               downloadBlobAsFile(blob, `combined_screening_${anonId}.pdf`);
                             } catch (err: any) {
-                              alert(`Combined PDF download failed: ${err.message}`);
+                              setError(`Combined PDF download failed: ${err?.message || 'Unknown error'}`);
                             }
                           }}
                           className="text-xs"
@@ -299,8 +321,16 @@ export const ReportsArchive: React.FC<ReportsArchiveProps> = ({
 
                     <div className="flex items-center gap-2 pt-1">
                       {getBadge(session.risk_tier)}
-                      <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded">
-                        Calibrated Model Verified
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                          session.is_calibrated
+                            ? 'text-teal-700 bg-teal-50'
+                            : 'text-amber-800 bg-amber-50'
+                        }`}
+                      >
+                        {session.is_calibrated
+                          ? 'Questionnaire Screening Model Active'
+                          : 'Observation-Only / Uncalibrated'}
                       </span>
                     </div>
                   </div>

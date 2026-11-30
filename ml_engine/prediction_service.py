@@ -11,11 +11,9 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from ml_engine.config import get_research_weights_dir
 from ml_engine.feature_mapping import FeatureMapper
 from ml_engine.shap_explainer import ClinicalSHAPExplainer
-
-WEIGHTS_DIR = Path(__file__).resolve().parent / "weights" / "research_ml"
-WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 class ResearchPredictionService:
@@ -26,6 +24,7 @@ class ResearchPredictionService:
     _instance: Optional['ResearchPredictionService'] = None
 
     def __init__(self):
+        self.weights_dir: Optional[Path] = None
         self.models: Dict[str, Any] = {}
         self.preprocessors: Dict[str, Any] = {}
         self.metadata: Dict[str, Any] = {}
@@ -34,8 +33,11 @@ class ResearchPredictionService:
 
     @classmethod
     def get_instance(cls) -> 'ResearchPredictionService':
+        active_dir = get_research_weights_dir()
         if cls._instance is None:
             cls._instance = ResearchPredictionService()
+        elif cls._instance.weights_dir != active_dir:
+            cls._instance.load_artifacts()
         return cls._instance
 
     def reload(self) -> None:
@@ -43,9 +45,16 @@ class ResearchPredictionService:
 
     def load_artifacts(self) -> None:
         """
-        Load saved models, preprocessors, metadata, and explainers.
+        Load saved models, preprocessors, metadata, and explainers from configured weights directory.
         """
-        metadata_file = WEIGHTS_DIR / "research_ml_metadata.json"
+        weights_dir = get_research_weights_dir()
+        self.weights_dir = weights_dir
+        self.models = {}
+        self.preprocessors = {}
+        self.metadata = {}
+        self.explainers = {}
+
+        metadata_file = weights_dir / "research_ml_metadata.json"
         if metadata_file.exists():
             try:
                 with open(metadata_file, "r") as f:
@@ -54,8 +63,8 @@ class ResearchPredictionService:
                 self.metadata = {}
 
         # 1. CatBoost (Paper 1)
-        catboost_file = WEIGHTS_DIR / "catboost_research.joblib"
-        catboost_prep_file = WEIGHTS_DIR / "catboost_preprocessor.joblib"
+        catboost_file = weights_dir / "catboost_research.joblib"
+        catboost_prep_file = weights_dir / "catboost_preprocessor.joblib"
         if catboost_file.exists() and catboost_prep_file.exists():
             try:
                 self.models["catboost"] = joblib.load(catboost_file)
@@ -70,8 +79,8 @@ class ResearchPredictionService:
                 print(f"[ResearchPredictionService] Error loading CatBoost: {e}")
 
         # 2. Random Forest (Paper 2)
-        rf_file = WEIGHTS_DIR / "random_forest_research.joblib"
-        rf_prep_file = WEIGHTS_DIR / "random_forest_preprocessor.joblib"
+        rf_file = weights_dir / "random_forest_research.joblib"
+        rf_prep_file = weights_dir / "random_forest_preprocessor.joblib"
         if rf_file.exists() and rf_prep_file.exists():
             try:
                 self.models["random_forest"] = joblib.load(rf_file)
@@ -80,8 +89,8 @@ class ResearchPredictionService:
                 print(f"[ResearchPredictionService] Error loading Random Forest: {e}")
 
         # 3. LASSO Logistic Regression (Paper 2)
-        lasso_file = WEIGHTS_DIR / "lasso_logistic_research.joblib"
-        lasso_prep_file = WEIGHTS_DIR / "lasso_logistic_preprocessor.joblib"
+        lasso_file = weights_dir / "lasso_logistic_research.joblib"
+        lasso_prep_file = weights_dir / "lasso_logistic_preprocessor.joblib"
         if lasso_file.exists() and lasso_prep_file.exists():
             try:
                 self.models["lasso_logistic"] = joblib.load(lasso_file)

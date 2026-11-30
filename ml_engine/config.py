@@ -1,10 +1,138 @@
+import json
+import os
 from pathlib import Path
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 
-# Root paths
+# Root paths (local development defaults)
 ML_DIR = Path(__file__).resolve().parent
-WEIGHTS_DIR = ML_DIR / "weights"
-DATASETS_DIR = ML_DIR / "datasets"
+DEFAULT_WEIGHTS_DIR = ML_DIR / "weights"
+DEFAULT_VISION_MODELS_DIR = ML_DIR / "vision" / "models"
+DEFAULT_DATASETS_DIR = ML_DIR / "datasets"
+
+REQUIRED_ML_ARTIFACTS = (
+    "toddler_questionnaire_model.joblib",
+    "toddler_preprocessor.joblib",
+    "toddler_model_metadata.json",
+    "toddler_training_metrics.json",
+    "research_ml/catboost_research.joblib",
+    "research_ml/catboost_preprocessor.joblib",
+    "research_ml/random_forest_research.joblib",
+    "research_ml/random_forest_preprocessor.joblib",
+    "research_ml/lasso_logistic_research.joblib",
+    "research_ml/lasso_logistic_preprocessor.joblib",
+    "research_ml/research_ml_metadata.json",
+)
+
+REQUIRED_VISION_ARTIFACTS = (
+    "yolo11n.pt",
+    "pose_landmarker_lite.task",
+    "hand_landmarker.task",
+    "face_landmarker.task",
+)
+
+
+def get_artifacts_dir() -> Optional[Path]:
+    raw = (os.environ.get("NEUROSCREEN_ARTIFACTS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return None
+
+
+def get_weights_dir() -> Path:
+    raw = (os.environ.get("ML_WEIGHTS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    root = get_artifacts_dir()
+    if root is not None:
+        return (root / "weights").resolve()
+    return DEFAULT_WEIGHTS_DIR
+
+
+def get_research_weights_dir() -> Path:
+    return get_weights_dir() / "research_ml"
+
+
+def get_vision_models_dir() -> Path:
+    raw = (os.environ.get("VISION_MODELS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    root = get_artifacts_dir()
+    if root is not None:
+        nested = (root / "vision" / "models").resolve()
+        flat = (root / "vision_models").resolve()
+        if flat.exists() and not nested.exists():
+            return flat
+        return nested
+    return DEFAULT_VISION_MODELS_DIR
+
+
+def get_datasets_dir() -> Path:
+    raw = (os.environ.get("ML_DATASETS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    root = get_artifacts_dir()
+    if root is not None:
+        return (root / "datasets").resolve()
+    return DEFAULT_DATASETS_DIR
+
+
+def validate_required_artifacts(
+    weights_dir: Optional[Path] = None,
+    vision_models_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Verify all 11 required ML files and 4 required CV models exist and are structurally readable.
+    Returns a structured report dict with 'valid', 'missing', 'invalid', and 'checked_count'.
+    """
+    w_dir = Path(weights_dir).resolve() if weights_dir else get_weights_dir()
+    v_dir = Path(vision_models_dir).resolve() if vision_models_dir else get_vision_models_dir()
+
+    missing: List[str] = []
+    invalid: List[str] = []
+    verified: List[str] = []
+
+    checks = [(w_dir, rel, "ml") for rel in REQUIRED_ML_ARTIFACTS] + [
+        (v_dir, rel, "vision") for rel in REQUIRED_VISION_ARTIFACTS
+    ]
+
+    for base_dir, rel_path, kind in checks:
+        target = base_dir / rel_path
+        label = f"{kind}:{rel_path}"
+        if not target.exists() or not target.is_file():
+            missing.append(f"{label} (expected at {target})")
+            continue
+        try:
+            size = target.stat().st_size
+        except OSError as exc:
+            invalid.append(f"{label} (stat failed: {exc})")
+            continue
+        if size <= 0:
+            invalid.append(f"{label} (empty file: 0 bytes)")
+            continue
+        if target.suffix.lower() == ".json":
+            try:
+                parsed = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict) or not parsed:
+                    invalid.append(f"{label} (invalid/empty JSON metadata)")
+                    continue
+            except Exception as exc:
+                invalid.append(f"{label} (corrupt JSON: {exc})")
+                continue
+        verified.append(label)
+
+    return {
+        "valid": len(missing) == 0 and len(invalid) == 0,
+        "weights_dir": str(w_dir),
+        "vision_models_dir": str(v_dir),
+        "checked_count": len(checks),
+        "verified_count": len(verified),
+        "missing": missing,
+        "invalid": invalid,
+    }
+
+
+WEIGHTS_DIR = get_weights_dir()
+DATASETS_DIR = get_datasets_dir()
 
 # Standardized Feature Specifications for the Multimodal ASD Model
 FEATURE_DEFINITIONS: List[Dict[str, Any]] = [

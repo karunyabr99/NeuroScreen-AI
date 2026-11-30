@@ -122,20 +122,32 @@ class IoUObjectTracker:
         return summaries
 
 
+from ml_engine.config import get_vision_models_dir
+
+
 class ObjectDetector:
     """
     Detects and tracks visible persons and general objects in video frames using YOLO11n.
     This is general person/object detection only, not autism screening or clinical interpretation.
     """
 
-    MODEL_PATH = Path(__file__).parent / "models" / "yolo11n.pt"
+    _DEFAULT_MODEL_PATH = Path(__file__).parent / "models" / "yolo11n.pt"
+    MODEL_PATH = _DEFAULT_MODEL_PATH
     _cached_model: Optional[YOLO] = None
+    _cached_model_path: Optional[Path] = None
+
+    @classmethod
+    def get_model_path(cls) -> Path:
+        if cls.MODEL_PATH != cls._DEFAULT_MODEL_PATH:
+            return Path(cls.MODEL_PATH)
+        return get_vision_models_dir() / "yolo11n.pt"
 
     @classmethod
     def get_model(cls) -> YOLO:
-        if not cls.MODEL_PATH.is_file():
-            raise FileNotFoundError(f"YOLO model file not found: {cls.MODEL_PATH}")
-        if cls._cached_model is None:
+        model_path = cls.get_model_path()
+        if not model_path.is_file():
+            raise FileNotFoundError(f"YOLO model file not found: {model_path}")
+        if cls._cached_model is None or cls._cached_model_path != model_path:
             try:
                 cv2.setNumThreads(0)
             except Exception:
@@ -145,7 +157,8 @@ class ObjectDetector:
                 torch.set_num_threads(1)
             except Exception:
                 pass
-            cls._cached_model = YOLO(str(cls.MODEL_PATH))
+            cls._cached_model = YOLO(str(model_path))
+            cls._cached_model_path = model_path
         return cls._cached_model
 
     @staticmethod
@@ -231,7 +244,7 @@ class ObjectDetector:
         Run YOLO11n person and object detection across pre-extracted BGR frames,
         separating person detections from non-person objects and assigning temporal track IDs.
         """
-        if not cls.MODEL_PATH.is_file():
+        if not cls.get_model_path().is_file():
             return {
                 "status": "error",
                 "message": "YOLO model file not found",
@@ -353,7 +366,7 @@ class ObjectDetector:
         if sample_fps <= 0:
             return {"status": "error", "message": "Invalid sample_fps"}
 
-        if not cls.MODEL_PATH.is_file():
+        if not cls.get_model_path().is_file():
             return {
                 "status": "error",
                 "message": "YOLO model file not found"

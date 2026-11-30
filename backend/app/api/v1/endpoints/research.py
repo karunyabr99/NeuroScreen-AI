@@ -129,10 +129,11 @@ def export_dataset_csv(
         clinic_id=effective_clinic,
     )
     filename = f"neuroscreen_dataset_{export_type}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    from app.core.security import build_content_disposition
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": build_content_disposition("attachment", filename, fallback="neuroscreen_dataset.csv")}
     )
 
 @router.post("/dataset/generate-benchmark", summary="Generate Benchmark Synthetic Dev Cohort (Admin Only)")
@@ -158,7 +159,7 @@ def generate_benchmark_cohort(
 def download_research_report_pdf(
     session_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["Administrator", "Assessor", "Researcher"]))
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE]))
 ):
     """
     Generates a publication-grade vector PDF titled 'De-identified Research Screening Summary'.
@@ -206,11 +207,12 @@ def download_research_report_pdf(
     pdf_bytes = PdfReportService.generate_research_summary_pdf(session_dict, patient_dict)
     anon_tag = patient.anonymized_id
     filename = f"research_summary_{anon_tag}_{session.id[:8]}.pdf"
+    from app.core.security import build_content_disposition
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f"attachment; filename={filename}",
+            "Content-Disposition": build_content_disposition("attachment", filename, fallback="research_summary.pdf"),
             "Access-Control-Expose-Headers": "Content-Disposition"
         }
     )

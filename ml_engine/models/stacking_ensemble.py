@@ -12,7 +12,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 from sklearn.feature_selection import SelectKBest, f_classif
 
-from ml_engine.config import FEATURE_NAMES, WEIGHTS_DIR, TOTAL_FEATURE_DIM, FEATURE_MAP
+from ml_engine.config import FEATURE_NAMES, TOTAL_FEATURE_DIM, FEATURE_MAP, get_weights_dir
 from ml_engine.interfaces.base_model import BaseMultimodalModel, ModelPredictionResult
 
 class StackingEnsembleScreeningModel(BaseMultimodalModel):
@@ -36,9 +36,10 @@ class StackingEnsembleScreeningModel(BaseMultimodalModel):
         meta_filename: str = "stacking_metadata.joblib"
     ):
         super().__init__(name="Stacking Ensemble (RF + SVM + GB -> Logistic Regression)", version="1.0.0")
-        self.weights_path = WEIGHTS_DIR / weights_filename
-        self.preprocessor_path = WEIGHTS_DIR / preprocessor_filename
-        self.meta_path = WEIGHTS_DIR / meta_filename
+        weights_dir = get_weights_dir()
+        self.weights_path = weights_dir / weights_filename
+        self.preprocessor_path = weights_dir / preprocessor_filename
+        self.meta_path = weights_dir / meta_filename
 
         self.estimator: Optional[Any] = None
         self.preprocessor: Optional[Any] = None

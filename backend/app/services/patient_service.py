@@ -6,24 +6,83 @@ from app.models.patient import Patient
 from app.models.media import MediaUpload
 from app.models.audit import AuditLog
 from app.schemas.patient import PatientCreate, PatientUpdate
-from app.core.security import generate_anonymized_id
+from app.core.config import settings
+from app.core.security import generate_anonymized_id, validate_no_crlf
+from app.api.deps import PUBLIC_SESSION_ROLE
 
-MEDIA_STORAGE_DIR = (Path(__file__).resolve().parent.parent.parent / "storage" / "media").resolve()
+MEDIA_STORAGE_DIR = settings.resolved_media_storage_dir
 
 class PatientService:
     @staticmethod
-    def create_patient(db: Session, obj_in: PatientCreate, actor: str = "clinician") -> Patient:
+    def _allocate_unique_anonymized_id(db: Session, prefix: str = "NS") -> str:
+        for _ in range(16):
+            candidate = generate_anonymized_id(prefix=prefix)
+            if not db.query(Patient).filter(Patient.anonymized_id == candidate).first():
+                return candidate
+        import uuid as _uuid
+        return f"{prefix}-{_uuid.uuid4().hex[:8].upper()}"
+
+    @staticmethod
+    def create_patient(
+        db: Session,
+        obj_in: PatientCreate,
+        actor: str = "clinician",
+        current_user: Optional[object] = None,
+    ) -> Patient:
+        role = getattr(current_user, "role", None) if current_user is not None else None
+        caller_clinic = getattr(current_user, "clinic_id", None) if current_user is not None else None
+
+        requested_anon_id = None
         if obj_in.anonymized_id:
+            requested_anon_id = validate_no_crlf(obj_in.anonymized_id.strip(), field_name="anonymized_id") or None
+
+        if role == PUBLIC_SESSION_ROLE:
+            # Never allow public sessions to probe or collide with IDs from clinics or other sessions.
+            anon_id = PatientService._allocate_unique_anonymized_id(
+                db,
+                prefix="SYN" if obj_in.is_synthetic else "NS",
+            )
+        elif role == "Assessor" and requested_anon_id:
+            # Scope Assessor custom IDs deterministically to their clinic so cross-clinic ID existence cannot be probed.
+            clinic_tag = "".join(
+                ch if (ch.isalnum() or ch in "-_") else "-"
+                for ch in (caller_clinic or obj_in.clinic_id or "CLINIC-DEFAULT").strip().upper()
+            ).strip("-")[:20] or "CLINIC"
+            scoped_id = (
+                requested_anon_id
+                if requested_anon_id.upper().startswith(f"{clinic_tag}-")
+                else f"{clinic_tag}-{requested_anon_id}"[:64]
+            )
+            existing_same_clinic = db.query(Patient).filter(
+                Patient.anonymized_id == scoped_id,
+                Patient.clinic_id == (caller_clinic or obj_in.clinic_id or "CLINIC-DEFAULT").strip(),
+            ).first()
+            if existing_same_clinic:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This participant ID already exists in your clinic. Use the existing record workflow.",
+                )
+            existing_any = db.query(Patient).filter(Patient.anonymized_id == scoped_id).first()
+            anon_id = (
+                scoped_id
+                if not existing_any
+                else PatientService._allocate_unique_anonymized_id(db, prefix=clinic_tag[:12])
+            )
+        elif requested_anon_id:
             existing = db.query(Patient).filter(
-                Patient.anonymized_id == obj_in.anonymized_id
+                Patient.anonymized_id == requested_anon_id
             ).first()
             if existing:
                 raise HTTPException(
                     status_code=409,
                     detail="This participant ID already exists. Use the existing record workflow."
                 )
-
-        anon_id = obj_in.anonymized_id or generate_anonymized_id()
+            anon_id = requested_anon_id
+        else:
+            anon_id = PatientService._allocate_unique_anonymized_id(
+                db,
+                prefix="SYN" if obj_in.is_synthetic else "NS",
+            )
         db_obj = Patient(
             anonymized_id=anon_id,
             age_months=obj_in.age_months,
@@ -135,11 +194,12 @@ class PatientService:
             db.delete(patient)
             db.flush()
 
+            storage_root = settings.resolved_media_storage_dir
             for p in media_paths:
                 try:
                     resolved = p.resolve()
                     # Prevent path traversal outside private media storage directory
-                    if resolved == MEDIA_STORAGE_DIR or MEDIA_STORAGE_DIR not in resolved.parents:
+                    if resolved == storage_root or storage_root not in resolved.parents:
                         unlink_errors += 1
                         continue
                     if resolved.exists():

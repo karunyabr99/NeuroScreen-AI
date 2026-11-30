@@ -465,12 +465,18 @@ export const AssessmentResults: React.FC<AssessmentResultsProps> = ({
                   <p className="text-slate-700">{primaryExp.summary_narrative}</p>
                   {primaryExp.feature_importances && primaryExp.feature_importances.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {primaryExp.feature_importances.slice(0, 6).map((fi: any, idx: number) => (
-                        <div key={idx} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between">
-                          <span className="font-semibold text-slate-800">{fi.feature_display_name || fi.feature}</span>
-                          <span className="text-slate-600">{fi.contribution ?? fi.importance_value ?? fi.abs_contribution}</span>
-                        </div>
-                      ))}
+                      {primaryExp.feature_importances.slice(0, 6).map((fi: any, idx: number) => {
+                        const rawScore = fi.contribution ?? fi.importance_value ?? fi.abs_contribution;
+                        const scoreText = typeof rawScore === 'number' ? rawScore.toFixed(4) : String(rawScore ?? '—');
+                        return (
+                          <div key={idx} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2">
+                            <span className="font-semibold text-slate-800">
+                              {fi.feature_display_name || fi.display_name || fi.feature || fi.feature_name || 'Feature'}
+                            </span>
+                            <span className="text-slate-600 font-mono">{scoreText}</span>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </CardContent>

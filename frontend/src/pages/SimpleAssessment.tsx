@@ -88,6 +88,7 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
   // Step 5 & 6: Generated Results
   const [completedSession, setCompletedSession] = useState<ScreeningSession | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<'catboost' | 'random_forest' | 'lasso_logistic' | 'toddler_qchat'>('catboost');
 
   // Load existing participants on mount
@@ -120,6 +121,7 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
   // Clear any notice when navigating steps
   useEffect(() => {
     setError(null);
+    setPdfError(null);
   }, [currentStep]);
 
   // Clean up media streams
@@ -211,31 +213,43 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
   const handleGenerateSummary = async () => {
     setIsLoading(true);
     setError(null);
+    setPdfError(null);
     try {
       let patientId = selectedPatientId;
+      let resolvedConsentGranted = consentGranted;
+
+      if (!syntheticDemoMode && !consentGranted) {
+        throw new Error('Verified guardian informed consent is required before generating a real participant report.');
+      }
+      if (!syntheticDemoMode && consentGranted && !ethicsApprovalRef.trim()) {
+        throw new Error('Approved Institutional IRB / Ethics Protocol Reference is required before confirming real participant consent.');
+      }
 
       // 1. Resolve or create participant profile
       if (isNewPatient) {
         const newPatient = await api.createPatient({
-          anonymized_id: anonId,
+          anonymized_id: anonId.trim() || `CHILD-${Math.floor(1000 + Math.random() * 9000)}`,
           age_months: ageMonths,
           biological_sex: biologicalSex,
           referral_source: referralSource,
           clinical_notes: notes || 'Standardized caregiver screening intake.',
-          consent_status: syntheticDemoMode ? 'pending' : (consentGranted ? 'granted' : 'pending'),
+          consent_status: 'pending',
           is_synthetic: syntheticDemoMode,
         });
+        let latestPatient = newPatient;
         if (!syntheticDemoMode && consentGranted) {
-          await api.updateConsent(newPatient.id, {
+          latestPatient = await api.updateConsent(newPatient.id, {
             consent_status: 'granted',
             guardian_relationship: referralSource || 'Parent / Guardian',
             ethics_approval_ref: ethicsApprovalRef.trim(),
             consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
             notes: 'Informed guardian consent verified prior to questionnaire submission.',
           });
+          resolvedConsentGranted = latestPatient.consent_status === 'granted';
         }
-        patientId = newPatient.id;
+        patientId = latestPatient.id;
         setSelectedPatientId(patientId);
+        setPatients((prev) => [latestPatient, ...prev.filter((p) => p.id !== latestPatient.id)]);
       } else {
         if (!patientId && patients.length > 0) {
           patientId = patients[0].id;
@@ -244,36 +258,43 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
         if (!patientId) {
           // Fallback creation if patient list was empty
           const fallbackPatient = await api.createPatient({
-            anonymized_id: anonId,
+            anonymized_id: anonId.trim() || `CHILD-${Math.floor(1000 + Math.random() * 9000)}`,
             age_months: ageMonths,
             biological_sex: biologicalSex,
             referral_source: referralSource,
             clinical_notes: notes || 'Standardized caregiver screening intake.',
-            consent_status: syntheticDemoMode ? 'pending' : 'pending',
+            consent_status: 'pending',
             is_synthetic: syntheticDemoMode,
           });
+          let latestFallback = fallbackPatient;
           if (!syntheticDemoMode && consentGranted) {
-            await api.updateConsent(fallbackPatient.id, {
+            latestFallback = await api.updateConsent(fallbackPatient.id, {
               consent_status: 'granted',
               guardian_relationship: referralSource || 'Parent / Guardian',
               ethics_approval_ref: ethicsApprovalRef.trim(),
               consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
               notes: 'Informed guardian consent verified prior to questionnaire submission.',
             });
+            resolvedConsentGranted = latestFallback.consent_status === 'granted';
           }
-          patientId = fallbackPatient.id;
+          patientId = latestFallback.id;
           setSelectedPatientId(patientId);
+          setPatients((prev) => [latestFallback, ...prev.filter((p) => p.id !== latestFallback.id)]);
         } else {
-          // Ensure existing selected participant has verified consent if guardian checked confirmation
           const existingPat = patients.find((p) => p.id === patientId);
-          if (existingPat && existingPat.consent_status === 'pending' && !syntheticDemoMode && consentGranted) {
-            await api.updateConsent(existingPat.id, {
+          if (existingPat) {
+            resolvedConsentGranted = existingPat.consent_status === 'granted';
+          }
+          if (existingPat && existingPat.consent_status === 'pending' && !existingPat.is_synthetic && consentGranted) {
+            const updatedPat = await api.updateConsent(existingPat.id, {
               consent_status: 'granted',
-              guardian_relationship: referralSource || 'Parent / Guardian',
-              ethics_approval_ref: ethicsApprovalRef.trim(),
-              consent_version: consentVersion.trim() || 'NS-ICF-v1.0',
+              guardian_relationship: existingPat.guardian_relationship || referralSource || 'Parent / Guardian',
+              ethics_approval_ref: ethicsApprovalRef.trim() || existingPat.ethics_approval_ref,
+              consent_version: consentVersion.trim() || existingPat.consent_version || 'NS-ICF-v1.0',
               notes: 'Informed guardian consent verified prior to questionnaire submission.',
             });
+            resolvedConsentGranted = updatedPat.consent_status === 'granted';
+            setPatients((prev) => prev.map((p) => (p.id === updatedPat.id ? updatedPat : p)));
           }
         }
       }
@@ -316,10 +337,14 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
         behavioral: behavioralPayload,
       });
 
+      if (!screeningResult?.session?.id) {
+        throw new Error('Assessment was submitted, but the server returned an incomplete report session payload.');
+      }
+
       setCompletedSession(screeningResult.session);
 
-      // If video was recorded, upload to media endpoint in background
-      if (recordedBlob && patientId) {
+      // If video was recorded and guardian consent is verified, upload and run OpenCV analysis
+      if (recordedBlob && patientId && resolvedConsentGranted) {
         try {
           const file = new File([recordedBlob], 'live_assessment.webm', { type: recordedBlob.type });
           const formData = new FormData();
@@ -329,7 +354,10 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
           formData.append('media_training_authorized', 'false');
           formData.append('session_id', screeningResult.session.id);
           formData.append('file', file);
-          await api.uploadMedia(formData);
+          const uploadedMedia = await api.uploadMedia(formData);
+          if (uploadedMedia?.id) {
+            await api.analyzeMedia(uploadedMedia.id, { task_context: 'live_video_assessment' }).catch(() => {});
+          }
         } catch (mediaErr) {
           console.warn('Video background upload note:', mediaErr);
         }
@@ -340,7 +368,7 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
       setCurrentStep(5);
     } catch (err: any) {
       console.error('Screening generation failed:', err);
-      setError(err.message || 'Failed to generate assessment summary.');
+      setError(err?.message || 'Failed to generate assessment summary.');
     } finally {
       setIsLoading(false);
     }
@@ -349,12 +377,14 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
   const handleDownloadPdf = async () => {
     if (!completedSession) return;
     setIsDownloadingPdf(true);
+    setPdfError(null);
     try {
       const blob = await api.downloadReportPdf(completedSession.id);
       const filename = `screening_summary_${anonId}_${completedSession.id.slice(0, 8)}.pdf`;
       downloadBlobAsFile(blob, filename);
     } catch (err: any) {
-      alert(`PDF download failed: ${err.message}`);
+      const msg = err?.message || 'Unable to generate PDF screening report.';
+      setPdfError(`PDF download failed: ${msg}`);
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -369,7 +399,31 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
         desc: 'Standardized questionnaire scoring is clinically suspended for infants under 12 months. Observations have been recorded descriptively for pediatric milestone tracking.',
       };
     }
-    if (!tier || tier === 'LOW' || tier === 'LOW_LIKELIHOOD') {
+    if (tier === 'OUTSIDE_VALIDATED_AGE_RANGE' || tier === 'OUTSIDE_VALIDATED_AGE_RANGE_OVER_36M') {
+      return {
+        title: 'Outside Validated Toddler Screening Range (> 36 Months)',
+        badge: <Badge variant="warning">Outside 12–36m Validation Window</Badge>,
+        color: 'text-amber-800 bg-amber-50 border-amber-200',
+        desc: 'Toddler Q-CHAT-10 ML models are validated strictly for ages 12–36 months. Quantitative model scoring is withheld; questionnaire observations remain recorded descriptively.',
+      };
+    }
+    if (tier === 'QUESTIONNAIRE_INCOMPLETE') {
+      return {
+        title: 'Questionnaire Incomplete — Score Withheld',
+        badge: <Badge variant="warning">Incomplete Questionnaire</Badge>,
+        color: 'text-amber-800 bg-amber-50 border-amber-200',
+        desc: 'All ten explicit Q-CHAT-10 responses are required before computing a questionnaire score.',
+      };
+    }
+    if (tier === 'INELIGIBLE_SYNTHETIC_MODEL_BLOCKED' || tier === 'INCONCLUSIVE_MODEL_UNCALIBRATED') {
+      return {
+        title: 'Quantitative Model Scoring Suspended',
+        badge: <Badge variant="warning">Observation / Uncalibrated Mode</Badge>,
+        color: 'text-slate-800 bg-slate-50 border-slate-200',
+        desc: 'Automated ML risk scoring was withheld for this session. Recorded questionnaire responses are preserved without unvalidated risk probabilities.',
+      };
+    }
+    if (!tier || tier === 'LOW' || tier === 'LOW_LIKELIHOOD' || tier === 'LOWER_PREDICTED_RISK') {
       return {
         title: 'Typical Developmental Observations',
         badge: <Badge variant="success">Typical Range (Low Likelihood)</Badge>,
@@ -497,6 +551,10 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                         setAgeMonths(first.age_months);
                         setBiologicalSex(first.biological_sex);
                         if (first.referral_source) setReferralSource(first.referral_source);
+                        setConsentGranted(first.consent_status === 'granted');
+                        setEthicsApprovalRef(first.ethics_approval_ref || '');
+                        setConsentVersion(first.consent_version || 'NS-ICF-v1.0');
+                        setSyntheticDemoMode(Boolean(first.is_synthetic));
                       }
                     }}
                     className="text-teal-600 focus:ring-teal-500"
@@ -1437,6 +1495,12 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
               </div>
             </div>
 
+            {error && (
+              <Alert variant="danger" title="Report Generation Failed">
+                {error}
+              </Alert>
+            )}
+
             <div className="flex justify-between pt-2">
               <Button variant="outline" onClick={() => setCurrentStep(3)}>
                 <ArrowLeft className="w-4 h-4 mr-2" /> Back
@@ -1470,7 +1534,9 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                   <p className="text-xs text-slate-500">
                     {completedSession.risk_tier === 'OBSERVATION_ONLY_UNDER_12M'
                       ? 'Descriptive developmental observation checklist recorded (<12 months).'
-                      : 'Objective screening triage results generated by the calibrated Toddler Stacking Ensemble.'}
+                      : completedSession.risk_tier === 'OUTSIDE_VALIDATED_AGE_RANGE'
+                      ? 'Recorded outside the 12–36 month toddler validation window (quantitative scoring withheld).'
+                      : `Questionnaire screening summary generated (${completedSession.model_version || 'audited questionnaire model'}).`}
                   </p>
                 </div>
               </div>
@@ -1526,20 +1592,35 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
               <strong>Notice:</strong> This screening estimate is an experimental clinical decision-support output. It does <strong>not</strong> constitute a medical diagnosis.
             </div>
 
-            <div className="flex justify-between items-center pt-2">
+            {pdfError && (
+              <Alert variant="danger" title="PDF Generation Error">
+                {pdfError}
+              </Alert>
+            )}
+
+            <div className="flex flex-wrap justify-between items-center gap-3 pt-2">
               <Button
                 variant="outline"
                 onClick={() => onNavigateToResults(completedSession.id)}
               >
                 View Full Detailed Breakdown
               </Button>
-              <Button
-                variant="primary"
-                onClick={() => setCurrentStep(6)}
-                className="bg-teal-600 hover:bg-teal-700 text-white"
-              >
-                Proceed to Download Report <ArrowRight className="w-4 h-4 ml-2" />
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={handleDownloadPdf}
+                  isLoading={isDownloadingPdf}
+                >
+                  <Download className="w-4 h-4 mr-1.5" /> Download PDF Report
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => setCurrentStep(6)}
+                  className="bg-teal-600 hover:bg-teal-700 text-white"
+                >
+                  Proceed to Download Report <ArrowRight className="w-4 h-4 ml-2" />
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -1580,6 +1661,14 @@ export const SimpleAssessment: React.FC<SimpleAssessmentProps> = ({
                 . You can download the publication-grade vector PDF report below.
               </p>
             </div>
+
+            {pdfError && (
+              <div className="max-w-lg mx-auto text-left">
+                <Alert variant="danger" title="PDF Generation Error">
+                  {pdfError}
+                </Alert>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
               <Button

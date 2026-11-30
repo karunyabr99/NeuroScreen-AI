@@ -4,6 +4,8 @@ from typing import Any, Dict
 import cv2
 import mediapipe as mp
 
+from ml_engine.config import get_vision_models_dir
+
 
 class BehaviorLandmarkAnalyzer:
     """Extracts real pose, hand, and face landmark detection measurements.
@@ -14,9 +16,24 @@ class BehaviorLandmarkAnalyzer:
 
     MODEL_DIR = Path(__file__).resolve().parent / "models"
 
-    POSE_MODEL = MODEL_DIR / "pose_landmarker_lite.task"
-    HAND_MODEL = MODEL_DIR / "hand_landmarker.task"
-    FACE_MODEL = MODEL_DIR / "face_landmarker.task"
+    _DEFAULT_POSE_MODEL = MODEL_DIR / "pose_landmarker_lite.task"
+    _DEFAULT_HAND_MODEL = MODEL_DIR / "hand_landmarker.task"
+    _DEFAULT_FACE_MODEL = MODEL_DIR / "face_landmarker.task"
+    POSE_MODEL = _DEFAULT_POSE_MODEL
+    HAND_MODEL = _DEFAULT_HAND_MODEL
+    FACE_MODEL = _DEFAULT_FACE_MODEL
+
+    @classmethod
+    def get_pose_model_path(cls) -> Path:
+        return Path(cls.POSE_MODEL) if cls.POSE_MODEL != cls._DEFAULT_POSE_MODEL else get_vision_models_dir() / "pose_landmarker_lite.task"
+
+    @classmethod
+    def get_hand_model_path(cls) -> Path:
+        return Path(cls.HAND_MODEL) if cls.HAND_MODEL != cls._DEFAULT_HAND_MODEL else get_vision_models_dir() / "hand_landmarker.task"
+
+    @classmethod
+    def get_face_model_path(cls) -> Path:
+        return Path(cls.FACE_MODEL) if cls.FACE_MODEL != cls._DEFAULT_FACE_MODEL else get_vision_models_dir() / "face_landmarker.task"
 
     LEFT_EYE_CORNERS = [33, 133]
     RIGHT_EYE_CORNERS = [362, 263]
@@ -36,7 +53,11 @@ class BehaviorLandmarkAnalyzer:
         if not video_path.is_file():
             raise FileNotFoundError(f"Video not found: {video_path}")
 
-        for model_path in [cls.POSE_MODEL, cls.HAND_MODEL, cls.FACE_MODEL]:
+        pose_model = cls.get_pose_model_path()
+        hand_model = cls.get_hand_model_path()
+        face_model = cls.get_face_model_path()
+
+        for model_path in [pose_model, hand_model, face_model]:
             if not model_path.is_file():
                 raise FileNotFoundError(f"MediaPipe model missing: {model_path}")
 
@@ -55,7 +76,7 @@ class BehaviorLandmarkAnalyzer:
 
         pose_options = mp.tasks.vision.PoseLandmarkerOptions(
             base_options=base_options(
-                model_asset_path=str(cls.POSE_MODEL)
+                model_asset_path=str(pose_model)
             ),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_poses=1
@@ -63,7 +84,7 @@ class BehaviorLandmarkAnalyzer:
 
         hand_options = mp.tasks.vision.HandLandmarkerOptions(
             base_options=base_options(
-                model_asset_path=str(cls.HAND_MODEL)
+                model_asset_path=str(hand_model)
             ),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=2,
@@ -73,7 +94,7 @@ class BehaviorLandmarkAnalyzer:
 
         face_options = mp.tasks.vision.FaceLandmarkerOptions(
             base_options=base_options(
-                model_asset_path=str(cls.FACE_MODEL)
+                model_asset_path=str(face_model)
             ),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_faces=1

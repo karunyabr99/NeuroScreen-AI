@@ -224,8 +224,9 @@ class ImageQualityAndContextAnalyzer:
         person_detections: List[Dict[str, Any]] = []
         object_detections: List[Dict[str, Any]] = []
         object_categories: Dict[str, int] = {}
+        yolo_model_path = ObjectDetector.get_model_path()
         try:
-            if ObjectDetector.MODEL_PATH.is_file():
+            if yolo_model_path.is_file():
                 yolo_res = ObjectDetector.detect_and_track_frames(
                     frames_bgr=[bgr_img],
                     timestamps_sec=[0.0],
@@ -242,7 +243,7 @@ class ImageQualityAndContextAnalyzer:
             else:
                 processing_errors.append({
                     "stage": "yolo_init",
-                    "message": f"YOLO model missing at {ObjectDetector.MODEL_PATH}",
+                    "message": f"YOLO model missing at {yolo_model_path}",
                 })
         except Exception as e:
             processing_errors.append({"stage": "yolo_static", "message": str(e)})
@@ -259,10 +260,11 @@ class ImageQualityAndContextAnalyzer:
             "mean_presence": None,
             "landmarks": [],
         }
+        pose_model_path = UnifiedCVEngine.get_pose_model_path()
         try:
-            if UnifiedCVEngine.POSE_MODEL_PATH.is_file():
+            if pose_model_path.is_file():
                 pose_options = mp.tasks.vision.PoseLandmarkerOptions(
-                    base_options=mp.tasks.BaseOptions(model_asset_path=str(UnifiedCVEngine.POSE_MODEL_PATH)),
+                    base_options=mp.tasks.BaseOptions(model_asset_path=str(pose_model_path)),
                     running_mode=mp.tasks.vision.RunningMode.IMAGE,
                     num_poses=1,
                     min_pose_detection_confidence=0.35,
@@ -297,7 +299,7 @@ class ImageQualityAndContextAnalyzer:
             else:
                 processing_errors.append({
                     "stage": "pose_init",
-                    "message": f"Pose model missing at {UnifiedCVEngine.POSE_MODEL_PATH}",
+                    "message": f"Pose model missing at {pose_model_path}",
                 })
         except Exception as e:
             processing_errors.append({"stage": "pose_static", "message": str(e)})
@@ -309,10 +311,11 @@ class ImageQualityAndContextAnalyzer:
             "total_landmarks_per_hand": 21,
             "hands": [],
         }
+        hand_model_path = UnifiedCVEngine.get_hand_model_path()
         try:
-            if UnifiedCVEngine.HAND_MODEL_PATH.is_file():
+            if hand_model_path.is_file():
                 hand_options = mp.tasks.vision.HandLandmarkerOptions(
-                    base_options=mp.tasks.BaseOptions(model_asset_path=str(UnifiedCVEngine.HAND_MODEL_PATH)),
+                    base_options=mp.tasks.BaseOptions(model_asset_path=str(hand_model_path)),
                     running_mode=mp.tasks.vision.RunningMode.IMAGE,
                     num_hands=2,
                     min_hand_detection_confidence=0.25,
@@ -353,7 +356,7 @@ class ImageQualityAndContextAnalyzer:
             else:
                 processing_errors.append({
                     "stage": "hand_init",
-                    "message": f"Hand model missing at {UnifiedCVEngine.HAND_MODEL_PATH}",
+                    "message": f"Hand model missing at {hand_model_path}",
                 })
         except Exception as e:
             processing_errors.append({"stage": "hand_static", "message": str(e)})
@@ -369,10 +372,11 @@ class ImageQualityAndContextAnalyzer:
             "relative_gaze_direction": None,
             "head_pose": None,
         }
+        face_model_path = EyeGazeObservationAnalyzer.get_model_path()
         try:
-            if EyeGazeObservationAnalyzer.MODEL_PATH.is_file():
+            if face_model_path.is_file():
                 face_options = mp.tasks.vision.FaceLandmarkerOptions(
-                    base_options=mp.tasks.BaseOptions(model_asset_path=str(EyeGazeObservationAnalyzer.MODEL_PATH)),
+                    base_options=mp.tasks.BaseOptions(model_asset_path=str(face_model_path)),
                     running_mode=mp.tasks.vision.RunningMode.IMAGE,
                     num_faces=1,
                     min_face_detection_confidence=0.35,
@@ -435,7 +439,7 @@ class ImageQualityAndContextAnalyzer:
             else:
                 processing_errors.append({
                     "stage": "face_init",
-                    "message": f"Face model missing at {EyeGazeObservationAnalyzer.MODEL_PATH}",
+                    "message": f"Face model missing at {face_model_path}",
                 })
         except Exception as e:
             processing_errors.append({"stage": "face_static", "message": str(e)})

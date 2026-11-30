@@ -77,10 +77,22 @@ def get_staff_headers(role: str = "Assessor"):
 def test_dev_testing_requires_session_or_auth_and_creates_isolated_synthetic_profile():
     assert client.get("/api/v1/dev-testing/assets").status_code == 401
 
-    headers = get_session_headers()
-    other_headers = get_session_headers()
+    session_headers = get_session_headers()
+    staff_headers = get_staff_headers("Assessor")
 
-    assets = client.get("/api/v1/dev-testing/assets", headers=headers)
+    # Public participant sessions MUST be blocked from dev-testing routes and synthetic creation
+    assert client.get("/api/v1/dev-testing/assets", headers=session_headers).status_code == 403
+    assert client.get("/api/v1/dev-testing/sample-media/photo", headers=session_headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/dev-testing/synthetic-participant",
+            json={"age_months": 24, "biological_sex": "male", "label": "Unauthorized Session"},
+            headers=session_headers,
+        ).status_code
+        == 403
+    )
+
+    assets = client.get("/api/v1/dev-testing/assets", headers=staff_headers)
     assert assets.status_code == 200
     data = assets.json()
     assert data["mode"] == "DEVELOPMENT_SYNTHETIC_TESTING_ONLY"
@@ -91,7 +103,7 @@ def test_dev_testing_requires_session_or_auth_and_creates_isolated_synthetic_pro
     syn_resp = client.post(
         "/api/v1/dev-testing/synthetic-participant",
         json={"age_months": 24, "biological_sex": "male", "label": "Module Test"},
-        headers=headers,
+        headers=staff_headers,
     )
     assert syn_resp.status_code == 201
     pat = syn_resp.json()
@@ -99,12 +111,12 @@ def test_dev_testing_requires_session_or_auth_and_creates_isolated_synthetic_pro
     assert pat["anonymized_id"].startswith("SYN-TEST-")
     assert pat["consent_status"] == "granted"
 
-    # Session isolation remains intact even for synthetic test profiles
-    assert client.get(f"/api/v1/patients/{pat['id']}", headers=other_headers).status_code == 403
+    # Public session isolation remains intact even for staff synthetic test profiles
+    assert client.get(f"/api/v1/patients/{pat['id']}", headers=session_headers).status_code == 403
 
 
 def test_photo_and_no_landmark_sample_testing_with_contrast_brightness_sharpness():
-    headers = get_session_headers()
+    headers = get_staff_headers("Assessor")
     pid = client.post(
         "/api/v1/dev-testing/synthetic-participant",
         json={"age_months": 24},
@@ -157,7 +169,7 @@ def test_photo_and_no_landmark_sample_testing_with_contrast_brightness_sharpness
 
 
 def test_video_and_eye_gaze_and_live_probe_and_combined_report_with_isolation():
-    headers = get_session_headers()
+    headers = get_staff_headers("Assessor")
     researcher_headers = get_staff_headers("Researcher")
 
     # Create synthetic toddler participant (30m)

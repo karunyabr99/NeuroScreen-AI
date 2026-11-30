@@ -173,6 +173,8 @@ class ScreeningService:
         for explanation in (shap_exp, lime_exp):
             if pred.risk_tier == "OBSERVATION_ONLY_UNDER_12M":
                 explanation["status"] = "OBSERVATION_ONLY_UNDER_12M"
+            elif pred.is_calibrated:
+                explanation["status"] = "EXPLAINABILITY_ACTIVE_CALIBRATED"
             else:
                 explanation["status"] = "EXPLAINABILITY_SUSPENDED_MODEL_UNCALIBRATED"
             if pred.risk_tier == "QUESTIONNAIRE_INCOMPLETE":
@@ -198,19 +200,35 @@ class ScreeningService:
         # Format explanation records
         formatted_explanations = []
         for exp in explanations:
-            # Reconstruct modality breakdown
+            # Normalize feature importance entries so all UI renderers receive consistent keys
+            raw_items = exp.feature_importances or []
+            normalized_items = []
             mod_totals = {"behavioral": 0.0, "visual_gaze": 0.0, "acoustic_prosody": 0.0}
-            for item in exp.feature_importances:
+            for item in raw_items:
+                imp_val = item.get("importance_value")
+                if imp_val is None:
+                    imp_val = item.get("contribution", item.get("abs_contribution", 0.0))
+                imp_float = float(imp_val or 0.0)
                 mod = item.get("modality", "behavioral")
                 if mod in mod_totals:
-                    mod_totals[mod] += abs(float(item.get("importance_value", 0.0)))
+                    mod_totals[mod] += abs(imp_float)
+                feat_key = item.get("feature_name") or item.get("feature") or "feature"
+                disp_name = item.get("display_name") or item.get("feature_display_name") or item.get("feature") or feat_key
+                norm_item = dict(item)
+                norm_item.setdefault("feature_name", feat_key)
+                norm_item.setdefault("display_name", disp_name)
+                norm_item.setdefault("modality", mod)
+                norm_item.setdefault("importance_value", imp_float)
+                norm_item.setdefault("feature_value", item.get("feature_value", 0))
+                norm_item.setdefault("clinical_note", item.get("clinical_note", ""))
+                normalized_items.append(norm_item)
             total = sum(mod_totals.values()) or 1.0
             breakdown = {k: round((v / total) * 100.0, 1) for k, v in mod_totals.items()}
 
             if session.risk_tier == "OBSERVATION_ONLY_UNDER_12M":
                 exp_status = "OBSERVATION_ONLY_UNDER_12M"
                 status_notice = "Screening recorded in observation-only mode (infants < 12 months). Q-CHAT statistical risk prediction suspended."
-            elif session.is_calibrated and len(exp.feature_importances) > 0:
+            elif session.is_calibrated and len(normalized_items) > 0:
                 exp_status = "EXPLAINABILITY_ACTIVE_CALIBRATED"
                 status_notice = "Verified Calibrated Inference"
             else:
@@ -227,22 +245,25 @@ class ScreeningService:
                 "session_id": exp.session_id,
                 "method": exp.method,
                 "status": exp_status,
-                "base_value": exp.base_value or 0.5,
-                "prediction_value": exp.prediction_value or 0.5,
+                "base_value": exp.base_value if exp.base_value is not None else 0.5,
+                "prediction_value": exp.prediction_value,
                 "is_calibrated": session.is_calibrated,
                 "calibration_status_notice": status_notice,
-                "feature_importances": exp.feature_importances,
+                "feature_importances": normalized_items,
                 "summary_narrative": exp.summary_narrative,
                 "modality_breakdown": breakdown,
                 "created_at": exp.created_at
             })
 
-        # Model status
+        # Model status resolved cleanly without invoking partial inference
+        from ml_engine.registry.model_registry import ModelRegistry
         model_name = session.model_version.split("-")[0] if session.model_version else "random_forest"
-        model_status = MLBridge.evaluate_screening(
-            feature_vector=MLBridge._fusion_pipeline.process_screening_inputs()[0],
-            model_name=model_name
-        )["model_status"]
+        model_status = dict(ModelRegistry.get_model_status(model_name))
+        if session.is_calibrated:
+            model_status["is_trained"] = True
+            model_status["is_calibrated"] = True
+            model_status["checkpoint_found"] = True
+            model_status["status_message"] = "Calibrated & Verified Checkpoint Loaded"
 
         return {
             "session": session,

@@ -155,11 +155,12 @@ def download_media_observation_pdf(
         media_id=media_id,
         current_user=current_user,
     )
+    from app.core.security import build_content_disposition
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": build_content_disposition("attachment", filename, fallback="observation_report.pdf"),
             "X-Content-Type-Options": "nosniff",
         },
     )

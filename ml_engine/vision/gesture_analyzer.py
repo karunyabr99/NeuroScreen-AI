@@ -5,6 +5,8 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from ml_engine.config import get_vision_models_dir
+
 
 class GestureAnalyzer:
     """
@@ -14,9 +16,16 @@ class GestureAnalyzer:
     It does not diagnose autism or classify clinical gestures.
     """
 
-    MODEL_PATH = (
+    _DEFAULT_MODEL_PATH = (
         Path(__file__).parent / "models" / "hand_landmarker.task"
     )
+    MODEL_PATH = _DEFAULT_MODEL_PATH
+
+    @classmethod
+    def get_model_path(cls) -> Path:
+        if cls.MODEL_PATH != cls._DEFAULT_MODEL_PATH:
+            return Path(cls.MODEL_PATH)
+        return get_vision_models_dir() / "hand_landmarker.task"
     WRIST_INDEX = 0
     FINGERTIP_INDICES = {
         "thumb_tip": 4,
@@ -117,7 +126,8 @@ class GestureAnalyzer:
         if not path.is_file():
             return {"status": "error", "message": "Video file not found"}
 
-        if not cls.MODEL_PATH.is_file():
+        model_path = cls.get_model_path()
+        if not model_path.is_file():
             return {"status": "error", "message": "Hand model not found"}
 
         if sample_fps <= 0:
@@ -136,7 +146,7 @@ class GestureAnalyzer:
 
         options = mp.tasks.vision.HandLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(
-                model_asset_path=str(cls.MODEL_PATH)
+                model_asset_path=str(model_path)
             ),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=2

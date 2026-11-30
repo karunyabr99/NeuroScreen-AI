@@ -50,6 +50,7 @@ export const ResultsDetail: React.FC<ResultsDetailProps> = ({ sessionId, onBack 
   }, [sessionId]);
 
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   const handlePrint = () => {
     window.print();
@@ -58,11 +59,12 @@ export const ResultsDetail: React.FC<ResultsDetailProps> = ({ sessionId, onBack 
   const handleDownloadPdf = async () => {
     if (!sessionId) return;
     setIsDownloadingPdf(true);
+    setPdfError(null);
     try {
       const blob = await api.downloadReportPdf(sessionId);
       downloadBlobAsFile(blob, `research_screening_summary_${sessionId.substring(0, 8)}.pdf`);
     } catch (err: any) {
-      alert("PDF download failed: " + err.message);
+      setPdfError("PDF download failed: " + (err?.message || "Unknown error"));
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -114,6 +116,12 @@ export const ResultsDetail: React.FC<ResultsDetailProps> = ({ sessionId, onBack 
           </Button>
         </div>
       </div>
+
+      {pdfError && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-medium no-print">
+          {pdfError}
+        </div>
+      )}
 
       {/* Summary Header Card */}
       <Card className="border-slate-200">

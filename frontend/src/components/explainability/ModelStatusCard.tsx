@@ -35,19 +35,19 @@ export const ModelStatusCard: React.FC<ModelStatusCardProps> = ({ modelStatus })
         <div className="grid grid-cols-2 gap-3">
           <div>
             <span className="text-slate-400">Selected Engine:</span>
-            <div className="font-semibold text-slate-800">{modelStatus.model_name}</div>
+            <div className="font-semibold text-slate-800">{modelStatus.model_name || modelStatus.model_key || 'Screening Model'}</div>
           </div>
           <div>
             <span className="text-slate-400">Architecture Family:</span>
-            <div className="font-semibold text-slate-800">{modelStatus.model_family}</div>
+            <div className="font-semibold text-slate-800">{modelStatus.model_family || 'Research ML'}</div>
           </div>
           <div>
             <span className="text-slate-400">Feature Dimensions:</span>
-            <div className="font-semibold text-slate-800 font-mono">{modelStatus.input_feature_dim} Aligned Dimensions</div>
+            <div className="font-semibold text-slate-800 font-mono">{modelStatus.input_feature_dim ?? 24} Aligned Dimensions</div>
           </div>
           <div>
             <span className="text-slate-400">Explainers:</span>
-            <div className="font-semibold text-slate-800">{modelStatus.supported_explainers.join(' & ')}</div>
+            <div className="font-semibold text-slate-800">{(modelStatus.supported_explainers || ['SHAP', 'LIME']).join(' & ')}</div>
           </div>
         </div>
 

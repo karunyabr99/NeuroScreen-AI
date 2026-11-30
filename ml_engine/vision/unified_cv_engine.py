@@ -5,6 +5,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from ml_engine.config import get_vision_models_dir
 from ml_engine.vision.gesture_analyzer import GestureAnalyzer
 from ml_engine.vision.object_detector import ObjectDetector
 from ml_engine.vision.video_input import VideoInputProcessor
@@ -28,9 +29,30 @@ class UnifiedCVEngine:
 
     PIPELINE_VERSION = "cv-unified-v2.0"
     MODEL_DIR = Path(__file__).resolve().parent / "models"
-    POSE_MODEL_PATH = MODEL_DIR / "pose_landmarker_lite.task"
-    HAND_MODEL_PATH = MODEL_DIR / "hand_landmarker.task"
-    YOLO_MODEL_PATH = MODEL_DIR / "yolo11n.pt"
+    _DEFAULT_POSE_MODEL_PATH = MODEL_DIR / "pose_landmarker_lite.task"
+    _DEFAULT_HAND_MODEL_PATH = MODEL_DIR / "hand_landmarker.task"
+    _DEFAULT_YOLO_MODEL_PATH = MODEL_DIR / "yolo11n.pt"
+    POSE_MODEL_PATH = _DEFAULT_POSE_MODEL_PATH
+    HAND_MODEL_PATH = _DEFAULT_HAND_MODEL_PATH
+    YOLO_MODEL_PATH = _DEFAULT_YOLO_MODEL_PATH
+
+    @classmethod
+    def get_pose_model_path(cls) -> Path:
+        if cls.POSE_MODEL_PATH != cls._DEFAULT_POSE_MODEL_PATH:
+            return Path(cls.POSE_MODEL_PATH)
+        return get_vision_models_dir() / "pose_landmarker_lite.task"
+
+    @classmethod
+    def get_hand_model_path(cls) -> Path:
+        if cls.HAND_MODEL_PATH != cls._DEFAULT_HAND_MODEL_PATH:
+            return Path(cls.HAND_MODEL_PATH)
+        return get_vision_models_dir() / "hand_landmarker.task"
+
+    @classmethod
+    def get_yolo_model_path(cls) -> Path:
+        if cls.YOLO_MODEL_PATH != cls._DEFAULT_YOLO_MODEL_PATH:
+            return Path(cls.YOLO_MODEL_PATH)
+        return ObjectDetector.get_model_path()
 
     @classmethod
     def get_ethical_safeguards(cls) -> Dict[str, Any]:
@@ -171,10 +193,14 @@ class UnifiedCVEngine:
                 },
             )
 
+        pose_model_path = cls.get_pose_model_path()
+        hand_model_path = cls.get_hand_model_path()
+        yolo_model_path = cls.get_yolo_model_path()
+
         for model_name, model_path in [
-            ("pose_landmarker_lite.task", cls.POSE_MODEL_PATH),
-            ("hand_landmarker.task", cls.HAND_MODEL_PATH),
-            ("yolo11n.pt", cls.YOLO_MODEL_PATH),
+            ("pose_landmarker_lite.task", pose_model_path),
+            ("hand_landmarker.task", hand_model_path),
+            ("yolo11n.pt", yolo_model_path),
         ]:
             if not model_path.is_file():
                 return cls._empty_failed_response(
@@ -217,7 +243,7 @@ class UnifiedCVEngine:
         processing_errors.extend(yolo_res.get("processing_errors", []))
 
         pose_options = mp.tasks.vision.PoseLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_path=str(cls.POSE_MODEL_PATH)),
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(pose_model_path)),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_poses=1,
             min_pose_detection_confidence=0.35,
@@ -225,7 +251,7 @@ class UnifiedCVEngine:
             min_tracking_confidence=0.35,
         )
         hand_options = mp.tasks.vision.HandLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_path=str(cls.HAND_MODEL_PATH)),
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(hand_model_path)),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=2,
             min_hand_detection_confidence=0.25,

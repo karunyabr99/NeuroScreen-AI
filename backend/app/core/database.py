@@ -5,7 +5,16 @@ from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from typing import Generator
 import os
 
+from pathlib import Path
 from app.core.config import settings
+from app.core.security import ensure_restricted_dir, set_restricted_file_mode
+
+if settings.DATABASE_URL and settings.DATABASE_URL.startswith("sqlite:///") and ":memory:" not in settings.DATABASE_URL:
+    db_file_path = Path(settings.DATABASE_URL.replace("sqlite:///", "", 1))
+    if db_file_path.parent.resolve() not in {settings.BASE_DIR.resolve(), settings.ROOT_DIR.resolve()}:
+        ensure_restricted_dir(db_file_path.parent)
+    else:
+        db_file_path.parent.mkdir(parents=True, exist_ok=True)
 
 connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
 
@@ -92,7 +101,21 @@ def _migrate_existing_tables(conn) -> None:
 def init_db() -> None:
     """Initialize database tables according to declared ORM models and seed core roles in dev/test only."""
     from app.models import patient, screening, audit, user, research_assessment, media
+
+    db_file = None
+    db_existed = True
+    if settings.DATABASE_URL and settings.DATABASE_URL.startswith("sqlite:///") and ":memory:" not in settings.DATABASE_URL:
+        db_file = Path(settings.DATABASE_URL.replace("sqlite:///", "", 1))
+        db_existed = db_file.exists()
+
+    ensure_restricted_dir(settings.resolved_media_storage_dir)
+    ensure_restricted_dir(settings.BASE_DIR / "backups")
+
     Base.metadata.create_all(bind=engine)
+
+    # Apply 0600 permissions only when initializing a brand-new SQLite file (never chmod existing DBs)
+    if db_file is not None and not db_existed and db_file.exists():
+        set_restricted_file_mode(db_file)
     
     # Safe schema migration for existing SQLite database
     with engine.connect() as conn:

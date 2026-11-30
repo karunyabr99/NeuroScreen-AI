@@ -1,11 +1,16 @@
 from typing import Dict, List, Any, Optional
+from pathlib import Path
 from ml_engine.interfaces.base_model import BaseMultimodalModel
 from ml_engine.models.stacking_ensemble import StackingEnsembleScreeningModel
 from ml_engine.models.toddler_questionnaire_model import ToddlerQuestionnaireModel
 from ml_engine.models.random_forest_model import RandomForestScreeningModel
 from ml_engine.models.xgboost_model import XGBoostScreeningModel
 from ml_engine.models.catboost_model import CatBoostScreeningModel
-from ml_engine.config import TOTAL_FEATURE_DIM
+from ml_engine.config import (
+    TOTAL_FEATURE_DIM,
+    get_weights_dir,
+    get_research_weights_dir,
+)
 
 class ModelRegistry:
     """
@@ -29,20 +34,31 @@ class ModelRegistry:
         clean = (name or "").strip().lower()
         return clean in cls.SYNTHETIC_EXPERIMENTAL_MODELS
 
+    _initialized_weights_dir: Optional[Path] = None
+
+    @classmethod
+    def reset(cls) -> None:
+        cls._models = {}
+        cls._initialized_weights_dir = None
+
     @classmethod
     def initialize(cls) -> None:
-        """Instantiate available model interfaces."""
-        if not cls._models:
-            cls._models["toddler_qchat"] = ToddlerQuestionnaireModel()
-            cls._models["stacking_ensemble"] = StackingEnsembleScreeningModel()
-            cls._models["random_forest"] = RandomForestScreeningModel()
-            cls._models["xgboost"] = XGBoostScreeningModel()
-            cls._models["catboost"] = CatBoostScreeningModel()
-            try:
-                from ml_engine.models.pytorch_fusion_net import PyTorchFusionScreeningModel
-                cls._models["pytorch_fusion"] = PyTorchFusionScreeningModel()
-            except ImportError:
-                pass
+        """Instantiate available model interfaces using the active configured weights directory."""
+        active_weights_dir = get_weights_dir()
+        if cls._models and cls._initialized_weights_dir == active_weights_dir:
+            return
+        cls._models = {}
+        cls._models["toddler_qchat"] = ToddlerQuestionnaireModel()
+        cls._models["stacking_ensemble"] = StackingEnsembleScreeningModel()
+        cls._models["random_forest"] = RandomForestScreeningModel()
+        cls._models["xgboost"] = XGBoostScreeningModel()
+        cls._models["catboost"] = CatBoostScreeningModel()
+        try:
+            from ml_engine.models.pytorch_fusion_net import PyTorchFusionScreeningModel
+            cls._models["pytorch_fusion"] = PyTorchFusionScreeningModel()
+        except ImportError:
+            pass
+        cls._initialized_weights_dir = active_weights_dir
 
     @classmethod
     def get_model(cls, name: str = "stacking_ensemble") -> BaseMultimodalModel:
@@ -63,7 +79,31 @@ class ModelRegistry:
     @classmethod
     def get_model_status(cls, name: str) -> Dict[str, Any]:
         cls.initialize()
-        model = cls.get_model(name)
+        clean_name = (name or "stacking_ensemble").strip().lower()
+        if clean_name == "lasso_logistic":
+            research_dir = get_research_weights_dir()
+            weights_file = research_dir / "lasso_logistic_research.joblib"
+            prep_file = research_dir / "lasso_logistic_preprocessor.joblib"
+            checkpoint_found = weights_file.is_file() and prep_file.is_file()
+            return {
+                "model_name": "LASSO Logistic Regression (L1 Sparse)",
+                "model_key": "lasso_logistic",
+                "model_family": "L1 Regularized Logistic Regression (Research ML)",
+                "is_trained": checkpoint_found,
+                "is_calibrated": checkpoint_found,
+                "checkpoint_found": checkpoint_found,
+                "weights_path": str(weights_file) if checkpoint_found else None,
+                "input_feature_dim": TOTAL_FEATURE_DIM,
+                "architecture_description": "L1 regularized logistic regression with automatic sparse feature selection on toddler Q-CHAT-10 screening traits.",
+                "supported_explainers": ["SHAP", "LIME"],
+                "status_message": (
+                    "Calibrated & Verified Checkpoint Loaded"
+                    if checkpoint_found
+                    else "Modular Integration Ready: Checkpoint unmounted. Running in uncalibrated research mode."
+                ),
+            }
+
+        model = cls.get_model(clean_name)
         weights_path = str(getattr(model, "weights_path", ""))
         checkpoint_found = hasattr(model, "weights_path") and model.weights_path.exists()
 
@@ -92,14 +132,14 @@ class ModelRegistry:
 
         return {
             "model_name": model.name,
-            "model_key": name,
-            "model_family": family_map.get(name, "ML Screener"),
+            "model_key": clean_name,
+            "model_family": family_map.get(clean_name, "ML Screener"),
             "is_trained": model.is_trained,
             "is_calibrated": model.is_calibrated,
             "checkpoint_found": checkpoint_found,
             "weights_path": weights_path if checkpoint_found else None,
             "input_feature_dim": TOTAL_FEATURE_DIM,
-            "architecture_description": desc_map.get(name, "Multimodal screening model"),
+            "architecture_description": desc_map.get(clean_name, "Multimodal screening model"),
             "supported_explainers": ["SHAP", "LIME"],
             "status_message": status_msg
         }
@@ -114,14 +154,14 @@ class ModelRegistry:
         cls.initialize()
         import json
         import joblib
-        from ml_engine.config import WEIGHTS_DIR
         from ml_engine.prediction_service import ResearchPredictionService
 
+        weights_dir = get_weights_dir()
         audit: List[Dict[str, Any]] = []
 
         # 1. Toddler Q-CHAT Stacking Ensemble
         toddler_model = cls.get_model("toddler_qchat")
-        toddler_metrics_path = WEIGHTS_DIR / "toddler_training_metrics.json"
+        toddler_metrics_path = weights_dir / "toddler_training_metrics.json"
         toddler_ext_auc = None
         if toddler_metrics_path.exists():
             try:
@@ -179,7 +219,7 @@ class ModelRegistry:
             })
 
         # 3. Synthetic Multimodal Models (INELIGIBLE)
-        stack_meta_path = WEIGHTS_DIR / "stacking_metadata.joblib"
+        stack_meta_path = weights_dir / "stacking_metadata.joblib"
         syn_samples = 160
         if stack_meta_path.exists():
             try:
@@ -191,7 +231,7 @@ class ModelRegistry:
             ("stacking_ensemble", "Multimodal Stacking Ensemble (stacking_ensemble.joblib)"),
             ("random_forest_multimodal", "Multimodal Random Forest (rf_multimodal.joblib)"),
         ]:
-            wpath = WEIGHTS_DIR / ("stacking_ensemble.joblib" if skey == "stacking_ensemble" else "rf_multimodal.joblib")
+            wpath = weights_dir / ("stacking_ensemble.joblib" if skey == "stacking_ensemble" else "rf_multimodal.joblib")
             audit.append({
                 "model_key": skey,
                 "model_name": sname,

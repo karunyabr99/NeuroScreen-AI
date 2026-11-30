@@ -4,7 +4,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from ml_engine.config import FEATURE_NAMES, WEIGHTS_DIR
+from ml_engine.config import FEATURE_NAMES, get_weights_dir
 from ml_engine.interfaces.base_model import BaseMultimodalModel, ModelPredictionResult
 
 class MultimodalFusionNet(nn.Module):
@@ -79,7 +79,7 @@ class PyTorchFusionScreeningModel(BaseMultimodalModel):
 
     def __init__(self, checkpoint_filename: str = "pytorch_fusion.pt"):
         super().__init__(name="PyTorch Deep Multimodal Fusion Screener", version="1.0.0")
-        self.weights_path = WEIGHTS_DIR / checkpoint_filename
+        self.weights_path = get_weights_dir() / checkpoint_filename
         self.net: Optional[MultimodalFusionNet] = None
         self._check_and_load_checkpoint()
 

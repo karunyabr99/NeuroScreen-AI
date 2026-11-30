@@ -50,19 +50,20 @@ export const LimeFeatureBar: React.FC<LimeFeatureBarProps> = ({ importances, sum
           </div>
         ) : (
           <div className="space-y-3">
-            {topFeatures.map((feat) => {
-            const isPos = feat.importance_value > 0;
-            const pct = Math.min(100, Math.round((Math.abs(feat.importance_value) / maxAbs) * 100));
+            {topFeatures.map((feat, idx) => {
+            const impVal = typeof feat.importance_value === 'number' ? feat.importance_value : 0;
+            const isPos = impVal > 0;
+            const pct = Math.min(100, Math.round((Math.abs(impVal) / maxAbs) * 100));
 
             return (
-              <div key={feat.feature_name} className="space-y-1">
+              <div key={feat.feature_name || `feat-${idx}`} className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-800">{feat.display_name}</span>
+                  <span className="font-medium text-slate-800">{feat.display_name || feat.feature_name}</span>
                   <span className={`font-mono font-semibold flex items-center ${
                     isPos ? 'text-rose-600' : 'text-emerald-600'
                   }`}>
                     {isPos ? <ArrowUpRight className="w-3.5 h-3.5 mr-0.5" /> : <ArrowDownRight className="w-3.5 h-3.5 mr-0.5" />}
-                    {isPos ? `+${feat.importance_value.toFixed(4)}` : feat.importance_value.toFixed(4)}
+                    {isPos ? `+${impVal.toFixed(4)}` : impVal.toFixed(4)}
                   </span>
                 </div>
 

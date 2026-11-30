@@ -49,9 +49,35 @@ function setStoredAuth(auth: AuthToken | null): void {
   }
 }
 
-async function ensureIntakeSession(): Promise<AuthToken | null> {
-  const existing = getStoredAuth();
-  if (existing?.access_token) return existing;
+function isJwtExpired(token: string): boolean {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload.exp === 'number') {
+      // Refresh if expired or within 30 seconds of expiry
+      return payload.exp * 1000 <= Date.now() + 30_000;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function ensureIntakeSession(forceRefresh = false): Promise<AuthToken | null> {
+  if (!forceRefresh) {
+    const existing = getStoredAuth();
+    if (existing?.access_token && !isJwtExpired(existing.access_token)) {
+      return existing;
+    }
+    if (existing?.access_token) {
+      setStoredAuth(null);
+    }
+  } else {
+    setStoredAuth(null);
+  }
 
   if (!inflightSessionPromise) {
     inflightSessionPromise = fetch(`${API_BASE}/auth/session-intake`, {
@@ -71,27 +97,89 @@ async function ensureIntakeSession(): Promise<AuthToken | null> {
   return inflightSessionPromise;
 }
 
-async function getAuthHeader(): Promise<Record<string, string>> {
-  const auth = await ensureIntakeSession();
+async function getAuthHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const auth = await ensureIntakeSession(forceRefresh);
   return auth?.access_token
     ? { Authorization: `Bearer ${auth.access_token}` }
     : {};
+}
+
+function formatDetailField(detail: unknown): string | null {
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item: any) => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item === 'object') {
+        const loc = Array.isArray(item.loc) ? item.loc.filter((x: any) => x !== 'body').join('.') : '';
+        const msg = item.msg || JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : msg;
+      }
+      return String(item);
+    });
+    return parts.filter(Boolean).join('; ') || null;
+  }
+  if (detail && typeof detail === 'object') {
+    return JSON.stringify(detail);
+  }
+  return null;
+}
+
+async function extractResponseErrorMessage(response: Response, fallbackPrefix = 'API Error'): Promise<string> {
+  let message = `${fallbackPrefix} (${response.status}): ${response.statusText || 'Request failed'}`;
+  try {
+    const errorText = await response.text();
+    if (errorText) {
+      try {
+        const parsed = JSON.parse(errorText);
+        const detailMsg = formatDetailField(parsed?.detail ?? parsed?.message);
+        if (detailMsg) {
+          message = detailMsg;
+        } else {
+          message = errorText;
+        }
+      } catch {
+        message = errorText;
+      }
+    }
+  } catch {
+    // ignore read failure
+  }
+  return message;
+}
+
+async function fetchWithSessionRetry(
+  url: string,
+  init: RequestInit = {},
+  options: { useJsonContentType?: boolean } = {}
+): Promise<Response> {
+  const buildHeaders = async (forceRefresh: boolean): Promise<Record<string, string>> => {
+    const authH = await getAuthHeader(forceRefresh);
+    const extra = (init.headers as Record<string, string> | undefined) || {};
+    return {
+      ...(options.useJsonContentType ? { 'Content-Type': 'application/json' } : {}),
+      ...extra,
+      ...authH,
+    };
+  };
+
+  let res = await fetch(url, { ...init, headers: await buildHeaders(false) });
+  if (res.status === 401) {
+    // Re-issue browser intake session token once on expired/invalid credentials
+    const refreshed = await ensureIntakeSession(true);
+    if (refreshed?.access_token) {
+      res = await fetch(url, { ...init, headers: await buildHeaders(false) });
+    }
+  }
+  return res;
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     if (response.status === 401) {
       setStoredAuth(null);
-      await ensureIntakeSession();
+      await ensureIntakeSession(true);
     }
-    const errorText = await response.text();
-    let message = `API Error ${response.status}: ${response.statusText}`;
-    try {
-      const parsed = JSON.parse(errorText);
-      if (parsed.detail) message = parsed.detail;
-    } catch {
-      if (errorText) message = errorText;
-    }
+    const message = await extractResponseErrorMessage(response, 'API Error');
     throw new Error(message);
   }
   return response.json();
@@ -123,18 +211,12 @@ export const api = {
 
   // Patients
   async listPatients(): Promise<Patient[]> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/patients/`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/patients/`);
     return handleResponse(res);
   },
 
   async getPatient(id: string): Promise<Patient> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/patients/${id}`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/patients/${id}`);
     return handleResponse(res);
   },
 
@@ -147,41 +229,32 @@ export const api = {
     consent_status?: string;
     is_synthetic?: boolean;
   }): Promise<Patient> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/patients/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authH,
+    const res = await fetchWithSessionRetry(
+      `${API_BASE}/patients/`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      { useJsonContentType: true }
+    );
     return handleResponse(res);
   },
 
   async deletePatient(id: string): Promise<{ success: boolean; message: string; patient_id: string }> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/patients/${id}`, {
+    const res = await fetchWithSessionRetry(`${API_BASE}/patients/${id}`, {
       method: 'DELETE',
-      headers: { ...authH },
     });
     return handleResponse(res);
   },
 
   // Screenings
   async listScreenings(): Promise<ScreeningSession[]> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/screenings/`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/screenings/`);
     return handleResponse(res);
   },
 
   async getScreeningDetail(sessionId: string): Promise<ScreeningDetail> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/screenings/${sessionId}`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/screenings/${sessionId}`);
     return handleResponse(res);
   },
 
@@ -192,15 +265,14 @@ export const api = {
     visual_gaze?: VisualGazeInput;
     acoustic_prosody?: AcousticProsodyInput;
   }): Promise<ScreeningDetail> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/screenings/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authH,
+    const res = await fetchWithSessionRetry(
+      `${API_BASE}/screenings/`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      { useJsonContentType: true }
+    );
     return handleResponse(res);
   },
 
@@ -232,15 +304,14 @@ export const api = {
     consent_version?: string;
     notes?: string;
   }): Promise<Patient> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/research/consent/${patientId}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authH,
+    const res = await fetchWithSessionRetry(
+      `${API_BASE}/research/consent/${patientId}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      { useJsonContentType: true }
+    );
     return handleResponse(res);
   },
 
@@ -329,21 +400,12 @@ export const api = {
   },
 
   async downloadReportPdf(sessionId: string): Promise<Blob> {
-    const authH = await getAuthHeader();
-    let res = await fetch(`${API_BASE}/screenings/${sessionId}/pdf`, {
-      headers: { ...authH },
-    });
-    if (!res.ok && (res.status === 404 || res.status === 401)) {
-      res = await fetch(`${API_BASE}/research/reports/${sessionId}/pdf`, {
-        headers: { ...authH },
-      });
+    let res = await fetchWithSessionRetry(`${API_BASE}/screenings/${sessionId}/pdf`);
+    if (!res.ok && res.status === 404) {
+      res = await fetchWithSessionRetry(`${API_BASE}/research/reports/${sessionId}/pdf`);
     }
     if (!res.ok) {
-      let message = `PDF generation failed (${res.status}): ${res.statusText}`;
-      try {
-        const parsed = await res.json();
-        if (parsed.detail) message = parsed.detail;
-      } catch {}
+      const message = await extractResponseErrorMessage(res, 'PDF generation failed');
       throw new Error(message);
     }
     return res.blob();
@@ -413,29 +475,18 @@ export const api = {
   },
 
   async fetchMediaBlob(mediaId: string): Promise<Blob> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/media/${mediaId}/stream`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/media/${mediaId}/stream`);
     if (!res.ok) {
-      throw new Error(`Media stream failed: ${res.statusText}`);
+      const msg = await extractResponseErrorMessage(res, 'Media stream failed');
+      throw new Error(msg);
     }
     return res.blob();
   },
 
   async downloadMediaReportPdf(mediaId: string): Promise<Blob> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/media/${mediaId}/pdf`, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(`${API_BASE}/media/${mediaId}/pdf`);
     if (!res.ok) {
-      let msg = `PDF export failed: ${res.statusText}`;
-      try {
-        const err = await res.json();
-        if (err?.detail) msg = err.detail;
-      } catch {
-        // ignore JSON parse failure on binary response
-      }
+      const msg = await extractResponseErrorMessage(res, 'Media PDF export failed');
       throw new Error(msg);
     }
     return res.blob();
@@ -626,15 +677,14 @@ export const api = {
     clinical_notes?: string;
     preferred_model?: string;
   }): Promise<CombinedQuestionnaireResponse> {
-    const authH = await getAuthHeader();
-    const res = await fetch(`${API_BASE}/combined-screening/questionnaire`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authH,
+    const res = await fetchWithSessionRetry(
+      `${API_BASE}/combined-screening/questionnaire`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      { useJsonContentType: true }
+    );
     return handleResponse(res);
   },
 
@@ -642,32 +692,20 @@ export const api = {
     patientId: string,
     sessionId?: string
   ): Promise<CombinedScreeningReport> {
-    const authH = await getAuthHeader();
     const url = sessionId
       ? `${API_BASE}/combined-screening/patient/${patientId}?session_id=${encodeURIComponent(sessionId)}`
       : `${API_BASE}/combined-screening/patient/${patientId}`;
-    const res = await fetch(url, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(url);
     return handleResponse(res);
   },
 
   async downloadCombinedScreeningPdf(patientId: string, sessionId?: string): Promise<Blob> {
-    const authH = await getAuthHeader();
     const url = sessionId
       ? `${API_BASE}/combined-screening/patient/${patientId}/pdf?session_id=${encodeURIComponent(sessionId)}`
       : `${API_BASE}/combined-screening/patient/${patientId}/pdf`;
-    const res = await fetch(url, {
-      headers: { ...authH },
-    });
+    const res = await fetchWithSessionRetry(url);
     if (!res.ok) {
-      let msg = `Combined PDF download failed: ${res.statusText}`;
-      try {
-        const err = await res.json();
-        if (err?.detail) msg = err.detail;
-      } catch {
-        // ignore
-      }
+      const msg = await extractResponseErrorMessage(res, 'Combined PDF download failed');
       throw new Error(msg);
     }
     return res.blob();

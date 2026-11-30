@@ -3,7 +3,7 @@ from typing import List, Optional
 import numpy as np
 from catboost import CatBoostClassifier
 
-from ml_engine.config import FEATURE_NAMES, WEIGHTS_DIR
+from ml_engine.config import FEATURE_NAMES, get_weights_dir
 from ml_engine.interfaces.base_model import BaseMultimodalModel, ModelPredictionResult
 
 class CatBoostScreeningModel(BaseMultimodalModel):
@@ -13,7 +13,7 @@ class CatBoostScreeningModel(BaseMultimodalModel):
 
     def __init__(self, checkpoint_filename: str = "catboost_multimodal.bin"):
         super().__init__(name="CatBoost Multimodal Screener", version="1.0.0")
-        self.weights_path = WEIGHTS_DIR / checkpoint_filename
+        self.weights_path = get_weights_dir() / checkpoint_filename
         self.model: Optional[CatBoostClassifier] = None
         self._check_and_load_checkpoint()
 

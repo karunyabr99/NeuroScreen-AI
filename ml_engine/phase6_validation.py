@@ -110,7 +110,8 @@ def audit_workspace_datasets(datasets_dir: Optional[Path] = None) -> Dict[str, A
     """
     Read-only Phase 6 inventory of all dataset files in ml_engine/datasets/ plus known synthetic benchmark sources.
     """
-    base = datasets_dir or (Path(__file__).resolve().parent / "datasets")
+    from ml_engine.config import get_datasets_dir
+    base = datasets_dir or get_datasets_dir()
     entries: List[Dict[str, Any]] = []
 
     if base.exists():

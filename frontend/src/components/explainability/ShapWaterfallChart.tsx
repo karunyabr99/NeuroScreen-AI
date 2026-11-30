@@ -61,7 +61,7 @@ export const ShapWaterfallChart: React.FC<ShapWaterfallChartProps> = ({
               )}
             </div>
             <CardDescription>
-              Shapley values indicating individual feature shifts toward elevated risk (+) or typical baseline (-). Base expected value E[f(x)]: {baseValue.toFixed(2)}, instance attribution: {predictionValue.toFixed(2)}
+              Shapley values indicating individual feature shifts toward elevated risk (+) or typical baseline (-). Base expected value E[f(x)]: {typeof baseValue === 'number' ? baseValue.toFixed(2) : 'N/A'}, instance attribution: {typeof predictionValue === 'number' ? predictionValue.toFixed(2) : 'Suspended'}
             </CardDescription>
           </div>
 

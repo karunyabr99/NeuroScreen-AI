@@ -7,6 +7,7 @@ Zero real child media, zero copyrighted external portraits, zero fabricated diag
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -15,7 +16,9 @@ import numpy as np
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-SAMPLE_MEDIA_DIR = ROOT_DIR / "storage" / "sample_test_media"
+SAMPLE_MEDIA_DIR = Path(
+    os.environ.get("SAMPLE_MEDIA_DIR") or (ROOT_DIR / "storage" / "sample_test_media")
+)
 
 SAMPLE_LICENSE = "CC0-1.0 / Self-Generated OpenCV Non-Clinical Developer Test Asset"
 

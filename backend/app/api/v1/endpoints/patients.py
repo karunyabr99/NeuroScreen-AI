@@ -47,7 +47,7 @@ def create_patient(
         payload.assessor_id = payload.assessor_id or str(getattr(current_user, "id", "administrator"))
 
     actor = f"{getattr(current_user, 'email', 'user')} ({role})"
-    return PatientService.create_patient(db, payload, actor=actor)
+    return PatientService.create_patient(db, payload, actor=actor, current_user=current_user)
 
 @router.get(
     "/",

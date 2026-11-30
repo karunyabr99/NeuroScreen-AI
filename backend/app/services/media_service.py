@@ -16,13 +16,19 @@ from app.models.user import User
 from app.api.deps import enforce_patient_access, enforce_patient_not_withdrawn
 from app.schemas.media import MediaAnalysisTriggerRequest, MultimodalVideoScreeningResponse
 
+from app.core.config import settings
+from app.core.security import (
+    build_content_disposition,
+    ensure_restricted_dir,
+    set_restricted_file_mode,
+    validate_no_crlf,
+)
 from ml_engine.vision.video_analyzer import VideoBehavioralAnalyzer
 from ml_engine.vision.image_analyzer import ImageQualityAndContextAnalyzer
 from app.services.pdf_report_service import PdfReportService
 
-# Base storage directory
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
-MEDIA_STORAGE_DIR = BASE_DIR / "storage" / "media"
+# Base storage directory (configured dynamically via settings / PERSISTENT_DISK_DIR / MEDIA_STORAGE_DIR)
+MEDIA_STORAGE_DIR = settings.resolved_media_storage_dir
 MEDIA_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 class MediaService:
@@ -60,7 +66,9 @@ class MediaService:
             )
 
         # 3. Validate media type and extension
-        filename = file.filename or "uploaded_media"
+        raw_filename = file.filename or "uploaded_media"
+        validate_no_crlf(raw_filename, field_name="filename")
+        filename = Path(raw_filename).name or "uploaded_media"
         ext = Path(filename).suffix.lower()
 
         if media_type == "video":
@@ -84,8 +92,9 @@ class MediaService:
             )
 
         # 4. Stream and write to disk with size verification
+        storage_dir = ensure_restricted_dir(settings.resolved_media_storage_dir)
         unique_filename = f"{uuid.uuid4().hex}{ext}"
-        destination_path = MEDIA_STORAGE_DIR / unique_filename
+        destination_path = storage_dir / unique_filename
 
         total_bytes = 0
         try:
@@ -102,6 +111,7 @@ class MediaService:
                             detail=f"File exceeds maximum permissible size of {max_size // (1024*1024)} MB."
                         )
                     out_file.write(chunk)
+            set_restricted_file_mode(destination_path)
         except HTTPException:
             raise
         except Exception as e:
@@ -253,7 +263,7 @@ class MediaService:
         headers = {
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-cache, no-store, must-revalidate",
-            "Content-Disposition": f"inline; filename=\"{media.original_filename}\""
+            "Content-Disposition": build_content_disposition("inline", media.original_filename or "media", fallback="media"),
         }
         return FileResponse(path=str(file_path), media_type=media.mime_type, headers=headers)
 
@@ -705,7 +715,7 @@ class MediaService:
             )
 
         file_path = Path(media.file_path)
-        resolved_storage = MEDIA_STORAGE_DIR.resolve()
+        resolved_storage = settings.resolved_media_storage_dir
         patient_anon_id = media.patient.anonymized_id if media.patient else None
         was_synthetic = bool(media.is_synthetic)
 

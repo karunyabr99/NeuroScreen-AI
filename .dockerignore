@@ -1,0 +1,58 @@
+# Version control & editor files
+.git/
+.github/
+.vscode/
+.DS_Store
+
+# Frontend is deployed separately on Vercel
+frontend/
+**/node_modules/
+
+# Local Python environments, caches, and test artifacts
+venv/
+.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+backend/tests/
+
+# Local databases, uploaded media, backups, and secrets (NEVER bake into container image)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env*.example
+!**/.env*.example
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+backend/neuroscreen.db*
+backend/backups/
+backend/storage/
+storage/
+catboost_info/
+backend/catboost_info/
+
+# Private ML model weights, vision assets, and raw datasets (supplied at runtime via private release artifact fetcher)
+ml_engine/weights/
+ml_engine/vision/models/
+ml_engine/datasets/*
+!ml_engine/datasets/.gitkeep
+
+# Local backup files & temporary logs
+*.log
+*.tmp
+*.bak
+*.backup
+*.backup-*
+*.before-demo-mode
+**/*.backup*
+
+# Non-runtime documentation & raw research notebooks
+*.md
+!README.md
+ml_engine/datasets/*.ipynb
+ml_engine/datasets/*.docx

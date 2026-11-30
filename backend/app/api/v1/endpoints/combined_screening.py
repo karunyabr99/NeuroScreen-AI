@@ -97,11 +97,12 @@ def download_combined_screening_pdf(
         current_user=current_user,
         session_id=session_id,
     )
+    from app.core.security import build_content_disposition
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": build_content_disposition("attachment", filename, fallback="combined_screening.pdf"),
             "X-Content-Type-Options": "nosniff",
         },
     )

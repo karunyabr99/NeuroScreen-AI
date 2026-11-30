@@ -157,11 +157,12 @@ def download_screening_pdf(
     pdf_bytes = PdfReportService.generate_research_summary_pdf(session_dict, patient_dict)
     anon_tag = patient.anonymized_id
     filename = f"screening_summary_{anon_tag}_{session.id[:8]}.pdf"
+    from app.core.security import build_content_disposition
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f"attachment; filename={filename}",
+            "Content-Disposition": build_content_disposition("attachment", filename, fallback="screening_summary.pdf"),
             "Access-Control-Expose-Headers": "Content-Disposition"
         }
     )

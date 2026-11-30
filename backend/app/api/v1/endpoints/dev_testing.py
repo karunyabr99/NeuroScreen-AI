@@ -1,19 +1,32 @@
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import PUBLIC_SESSION_ROLE, get_db, require_roles
+from app.api.deps import get_db, require_roles
+from app.core.config import settings
+from app.core.security import build_content_disposition
 from app.schemas.patient import PatientResponse
 from app.services.dev_testing_service import DevTestingService
 
 router = APIRouter()
 
-SESSION_OR_STAFF = Depends(
-    require_roles(["Administrator", "Assessor", "Researcher", PUBLIC_SESSION_ROLE])
-)
+
+def require_dev_testing_staff(
+    current_user: Any = Depends(require_roles(["Administrator", "Assessor", "Researcher"])),
+) -> Any:
+    """Block developer synthetic testing endpoints in production and disallow public participant sessions."""
+    if settings.is_production:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development synthetic testing endpoints are disabled in production.",
+        )
+    return current_user
+
+
+DEV_STAFF_ONLY = Depends(require_dev_testing_staff)
 
 
 class SyntheticParticipantRequest(BaseModel):
@@ -23,19 +36,19 @@ class SyntheticParticipantRequest(BaseModel):
 
 
 @router.get("/assets", summary="List Non-Clinical Sample Media Assets & Artificial Questionnaire Cases")
-def list_dev_testing_assets(_user: Any = SESSION_OR_STAFF):
+def list_dev_testing_assets(_user: Any = DEV_STAFF_ONLY):
     """Returns sample synthetic photo/video metadata and artificial questionnaire test cases for developer testing."""
     return DevTestingService.get_assets_and_cases()
 
 
 @router.get("/sample-media/{asset_key}", summary="Download Non-Clinical Synthetic Sample Photo or Video")
-def download_sample_dev_media(asset_key: str, _user: Any = SESSION_OR_STAFF):
+def download_sample_dev_media(asset_key: str, _user: Any = DEV_STAFF_ONLY):
     """Streams a clearly labelled non-clinical synthetic PNG or MP4 for local pipeline testing."""
     info = DevTestingService.resolve_sample_media(asset_key)
     return FileResponse(
         path=str(info["path"]),
         media_type=info["mime_type"],
-        filename=info["filename"],
+        headers={"Content-Disposition": build_content_disposition("attachment", info["filename"])},
     )
 
 
@@ -49,7 +62,7 @@ def create_synthetic_test_participant(
     payload: Optional[SyntheticParticipantRequest] = None,
     age_months: Optional[int] = Query(default=None, ge=0, le=120),
     db: Session = Depends(get_db),
-    current_user: Any = SESSION_OR_STAFF,
+    current_user: Any = DEV_STAFF_ONLY,
 ):
     """
     Creates a strictly segregated synthetic participant (is_synthetic=True, SYN-TEST-*)

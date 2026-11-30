@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://" + "localhost:5173",
         "http://" + "127.0.0.1:5173",
+        "http://" + "localhost:5174",
+        "http://" + "127.0.0.1:5174",
         "http://" + "localhost:3000",
         "http://" + "127.0.0.1:3000",
         "https://" + "neuro-screen-ai-chi.vercel.app"
@@ -42,13 +44,23 @@ class Settings(BaseSettings):
     DEFAULT_PROTOCOL_VERSION: str = "NS-DATA-COLL-v1.0"
     DEFAULT_CONSENT_VERSION: str = "NS-ICF-v1.0"
 
-    # Paths
+    # Paths & Persistent Disk / Private Artifact Storage
     BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
     ROOT_DIR: Path = BASE_DIR.parent
-    ML_WEIGHTS_DIR: Path = ROOT_DIR / "ml_engine" / "weights"
+    NEUROSCREEN_ARTIFACTS_DIR: Optional[Path] = None
+    ML_WEIGHTS_DIR: Optional[Path] = None
+    VISION_MODELS_DIR: Optional[Path] = None
+    ML_DATASETS_DIR: Optional[Path] = None
+    REQUIRE_MODEL_ARTIFACTS: bool = False
+    PERSISTENT_DISK_DIR: Optional[Path] = None
+    SQLITE_DB_PATH: Optional[Path] = None
+    MEDIA_STORAGE_DIR: Optional[Path] = None
+    SAMPLE_MEDIA_DIR: Optional[Path] = None
+    MPLCONFIGDIR: str = "/tmp/matplotlib"
+    YOLO_CONFIG_DIR: str = "/tmp/ultralytics"
 
-    # Database
-    DATABASE_URL: str = f"sqlite:///{Path(__file__).resolve().parent.parent.parent / 'neuroscreen.db'}"
+    # Database (uses explicit DATABASE_URL when provided; otherwise SQLITE_DB_PATH or PERSISTENT_DISK_DIR/neuroscreen.db or BASE_DIR/neuroscreen.db)
+    DATABASE_URL: Optional[str] = None
     
     # Clinical Governance & Privacy
     ALLOW_UNCALIBRATED_FALLBACK: bool = True
@@ -64,13 +76,74 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(case_sensitive=True, env_file=Path(__file__).resolve().parents[2] / ".env")
 
     @model_validator(mode="after")
-    def _normalize_app_env(self) -> "Settings":
+    def _normalize_app_env_and_paths(self) -> "Settings":
         allowed = {"development", "test", "staging", "production"}
         normalized = (self.APP_ENV or "").strip().lower()
         if normalized not in allowed:
             raise ValueError(f"Unsupported APP_ENV '{self.APP_ENV}'. Expected one of: {sorted(allowed)}.")
         self.APP_ENV = normalized
+        if not (self.DATABASE_URL or "").strip():
+            self.DATABASE_URL = f"sqlite:///{self.resolved_db_path}"
         return self
+
+    @property
+    def resolved_db_path(self) -> Path:
+        if self.SQLITE_DB_PATH is not None:
+            return Path(self.SQLITE_DB_PATH).expanduser().resolve()
+        if self.PERSISTENT_DISK_DIR is not None:
+            return (Path(self.PERSISTENT_DISK_DIR).expanduser() / "neuroscreen.db").resolve()
+        return (self.BASE_DIR / "neuroscreen.db").resolve()
+
+    @property
+    def resolved_media_storage_dir(self) -> Path:
+        if self.MEDIA_STORAGE_DIR is not None:
+            return Path(self.MEDIA_STORAGE_DIR).expanduser().resolve()
+        if self.PERSISTENT_DISK_DIR is not None:
+            return (Path(self.PERSISTENT_DISK_DIR).expanduser() / "media").resolve()
+        return (self.BASE_DIR / "storage" / "media").resolve()
+
+    @property
+    def resolved_artifacts_dir(self) -> Path:
+        if self.NEUROSCREEN_ARTIFACTS_DIR is not None:
+            return Path(self.NEUROSCREEN_ARTIFACTS_DIR).expanduser().resolve()
+        return (self.ROOT_DIR / "ml_engine").resolve()
+
+    @property
+    def resolved_ml_weights_dir(self) -> Path:
+        if self.ML_WEIGHTS_DIR is not None:
+            return Path(self.ML_WEIGHTS_DIR).expanduser().resolve()
+        if self.NEUROSCREEN_ARTIFACTS_DIR is not None:
+            return (Path(self.NEUROSCREEN_ARTIFACTS_DIR).expanduser() / "weights").resolve()
+        return (self.ROOT_DIR / "ml_engine" / "weights").resolve()
+
+    @property
+    def resolved_vision_models_dir(self) -> Path:
+        if self.VISION_MODELS_DIR is not None:
+            return Path(self.VISION_MODELS_DIR).expanduser().resolve()
+        if self.NEUROSCREEN_ARTIFACTS_DIR is not None:
+            root = Path(self.NEUROSCREEN_ARTIFACTS_DIR).expanduser()
+            nested = (root / "vision" / "models").resolve()
+            flat = (root / "vision_models").resolve()
+            if flat.exists() and not nested.exists():
+                return flat
+            return nested
+        return (self.ROOT_DIR / "ml_engine" / "vision" / "models").resolve()
+
+    @property
+    def resolved_ml_datasets_dir(self) -> Path:
+        if self.ML_DATASETS_DIR is not None:
+            return Path(self.ML_DATASETS_DIR).expanduser().resolve()
+        if self.NEUROSCREEN_ARTIFACTS_DIR is not None:
+            return (Path(self.NEUROSCREEN_ARTIFACTS_DIR).expanduser() / "datasets").resolve()
+        return (self.ROOT_DIR / "ml_engine" / "datasets").resolve()
+
+    @property
+    def resolved_sample_media_dir(self) -> Path:
+        if self.SAMPLE_MEDIA_DIR is not None:
+            return Path(self.SAMPLE_MEDIA_DIR).expanduser().resolve()
+        if self.PERSISTENT_DISK_DIR is not None:
+            return (Path(self.PERSISTENT_DISK_DIR).expanduser() / "sample_test_media").resolve()
+        return (self.ROOT_DIR / "storage" / "sample_test_media").resolve()
 
     @property
     def is_production(self) -> bool:
@@ -127,6 +200,20 @@ class Settings(BaseSettings):
                     errors.append(
                         f"Default development credential for '{email}' is still active in production; rotate or deactivate before startup."
                     )
+
+        if self.REQUIRE_MODEL_ARTIFACTS:
+            from ml_engine.config import validate_required_artifacts
+
+            artifact_report = validate_required_artifacts(
+                weights_dir=self.resolved_ml_weights_dir,
+                vision_models_dir=self.resolved_vision_models_dir,
+            )
+            if not artifact_report["valid"]:
+                problems = artifact_report["missing"] + artifact_report["invalid"]
+                errors.append(
+                    "REQUIRE_MODEL_ARTIFACTS=true failed: missing or invalid required artifacts: "
+                    + "; ".join(problems)
+                )
 
         if errors:
             raise RuntimeError("Production security validation failed: " + " | ".join(errors))
