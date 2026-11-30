@@ -135,26 +135,47 @@ The ML engine is built with clean abstract interfaces (`BaseMultimodalModel`). T
 | **CatBoost** | `catboost_multimodal.bin` | `ml_engine/weights/` | `CatBoostScreeningModel` |
 | **PyTorch Fusion Net** | `pytorch_fusion.pt` | `ml_engine/weights/` | `PyTorchFusionScreeningModel` |
 
-When a file is placed in `ml_engine/weights/`, the `ModelRegistry` automatically detects the weights, transitions `is_calibrated` to `True`, and switches from uncalibrated normative deviation mode to live inference probability prediction with SHAP/LIME calculation.
+## 🔬 ML Model Architecture and Future Integration
 
----
+### Current questionnaire screening model
+
+NeuroScreen AI includes a Toddler Q-CHAT-10 stacking ensemble:
+
+- Random Forest
+- Support Vector Machine (SVM)
+- Gradient Boosting
+- Logistic Regression as the final stacking estimator
+
+The model uses questionnaire-derived features for age-eligible children (12–36 months). Children under 12 months follow an observation-only workflow without an autism risk score.
+
+### Future model integration
+
+Additional models and multimodal research approaches may be integrated after implementation, appropriate training, independent validation and calibration.
+
+Placing a checkpoint file in the weights directory does not automatically establish clinical validity or calibration. Each model must pass compatibility checks, evaluation and validation before being enabled for inference.
+
+Questionnaire-based outputs and visual analysis outputs must remain separate unless a properly validated multimodal model is developed.
 
 
 ## 🧪 Verification & Testing
 
 ### Backend tests
 
+Run these commands one by one in Terminal:
+
 ```bash
 cd "$HOME/Desktop/neuroscreen ai/backend"
 source venv/bin/activate
-pytest tests/test_api.py -v
+PYTHONPATH=. python -m pytest tests -q
 ```
 
 ### Frontend production build
+
+Run these commands in a separate Terminal window:
 
 ```bash
 cd "$HOME/Desktop/neuroscreen ai/frontend"
 npm run build
 ```
 
-Review the test output and build result before reporting successful verification. A passing software test suite does not establish clinical validity or diagnostic accuracy.
+Review the test output and build result before reporting successful verification. Passing software tests does not establish clinical validity or diagnostic accuracy.
