@@ -1,15 +1,17 @@
 # NeuroScreen AI 🧠
 ### Explainable, Multimodal Autism Spectrum Disorder (ASD) Screening-Support System
 
-NeuroScreen AI is a full-stack clinical decision-support and screening-triaging platform developed according to the methodologies of **two research papers** and **two patent references**:
-- **Research Paper 1**: Behavioral & psychometric feature modeling (digitized AQ-10, M-CHAT-R/F sub-item vectors, and response latencies).
-- **Research Paper 2**: Vocal prosody profiling & acoustic biomarkers ($F_0$ pitch variability, jitter, shimmer, hesitation pause dynamics).
-- **Patent Reference 1**: Dynamic visual gaze & oculomotor tracking (social region-of-interest dwell %, joint attention saccade latency, scanpath entropy).
-- **Patent Reference 2**: Explainable multimodal fusion decision-support architecture (Scikit-Learn Random Forest, XGBoost, CatBoost, and PyTorch deep cross-modal fusion with **SHAP** and **LIME** local/global explanations).
+NeuroScreen AI is a full-stack research and developmental screening-support platform designed for children aged 0–36 months. It combines caregiver questionnaire workflows, video-based behavioural observation tools, visual analysis, machine learning and explainability features.
 
-> ⚠️ **Clinical & Ethical Safeguard**:
-> NeuroScreen AI is strictly a **screening-support and triaging aid** and **not a diagnostic system**. It provides transparent, explainable feature-attribution vectors to assist specialists. Models are configured with modular interfaces and uncalibrated fallback states; **no fake clinical results or mock weights are fabricated**.
+**Core capabilities:**
+- Q-CHAT-10 questionnaire-based screening support for eligible children.
+- Toddler Q-CHAT-10 stacking ensemble using Random Forest, SVM, Gradient Boosting and Logistic Regression.
+- Video and live-camera behavioural observation tools.
+- Visual gaze and movement analysis as separate observational outputs.
+- Assessment reports and machine-learning research dashboards.
+- Explainability features using SHAP and LIME where supported by the model.
 
+**Clinical and ethical safeguards:** NeuroScreen AI is a screening-support and research prototype, not a diagnostic system. Children under 12 months receive an observation-only workflow without an autism risk score. Outputs must be interpreted by qualified professionals and do not replace clinical assessment. Visual observations must not be treated as an autism diagnosis or emotion detection.
 ---
 
 ## 🏛️ System Architecture
