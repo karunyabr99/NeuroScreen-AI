@@ -62,37 +62,67 @@ neuroscreen-ai/
 
 Open two separate Terminal windows on your Mac.
 
+
 ### Terminal 1: Backend Service (FastAPI)
 
+Open a Terminal window on macOS.
+
+**1. Navigate to the backend directory**
+
 ```bash
-cd "/Users/yashwanthnaikbr/Desktop/neuroscreen ai/backend"
-
-# 1. Activate the Python virtual environment
-source venv/bin/activate
-
-# 2. (Optional) Run tests to verify backend & ML engine integrity
-pytest tests/test_api.py -v
-
-# 3. Start the FastAPI backend server
-python run.py
+cd "$HOME/Desktop/neuroscreen ai/backend"
 ```
-- **Backend API**: `http://127.0.0.1:8000`
-- **Interactive OpenAPI Documentation (Swagger UI)**: `http://127.0.0.1:8000/docs`
-- **ReDoc**: `http://127.0.0.1:8000/redoc`
 
----
+**2. Activate the Python virtual environment**
+
+```bash
+source venv/bin/activate
+```
+
+**3. Start the backend in local development mode**
+
+```bash
+APP_ENV=development python run.py
+```
+
+Keep this Terminal window open while using the application.
+
+- Backend API: http://127.0.0.1:8000
+- Swagger UI: http://127.0.0.1:8000/docs
+- ReDoc: http://127.0.0.1:8000/redoc
+
+**Important:** `APP_ENV=development` is for local development only. Production deployment requires HTTPS, secure credentials and appropriately protected database and storage infrastructure.
+
+
 
 ### Terminal 2: Frontend Service (React + Vite + TypeScript)
 
+Open a second Terminal window.
+
+**1. Navigate to the frontend directory**
+
 ```bash
-cd "/Users/yashwanthnaikbr/Desktop/neuroscreen ai/frontend"
-
-# Start the Vite development server with proxy to backend
-npm run dev
+cd "$HOME/Desktop/neuroscreen ai/frontend"
 ```
-- **Web Application**: `http://localhost:5173`
 
----
+**2. Install dependencies if this is a fresh setup**
+
+```bash
+npm install
+```
+
+**3. Start the frontend**
+
+```bash
+npm run dev -- --host 127.0.0.1 --port 5174 --strictPort
+```
+
+Keep this Terminal window open while using the application.
+
+- Web Application: http://localhost:5174
+
+**Important:** Start the backend before using the application. The frontend uses the Vite development proxy to communicate with FastAPI.
+
 
 ## 🔬 Integrating Trained ML Checkpoints in the Future
 
@@ -109,19 +139,22 @@ When a file is placed in `ml_engine/weights/`, the `ModelRegistry` automatically
 
 ---
 
+
 ## 🧪 Verification & Testing
 
-To run the complete automated test suite:
+### Backend tests
+
 ```bash
-cd backend
+cd "$HOME/Desktop/neuroscreen ai/backend"
 source venv/bin/activate
 pytest tests/test_api.py -v
 ```
 
-To run the frontend production build verification:
+### Frontend production build
+
 ```bash
-cd frontend
+cd "$HOME/Desktop/neuroscreen ai/frontend"
 npm run build
 ```
-Both test suites pass cleanly with 100% compliance.
 
+Review the test output and build result before reporting successful verification. A passing software test suite does not establish clinical validity or diagnostic accuracy.
