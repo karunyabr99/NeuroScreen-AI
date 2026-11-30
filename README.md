@@ -16,47 +16,61 @@ NeuroScreen AI is a full-stack research and developmental screening-support plat
 
 ## 🏛️ System Architecture
 
-```
-neuroscreen-ai/
-├── backend/                      # Python FastAPI application
+NeuroScreen AI follows a modular full-stack architecture consisting of a React frontend, FastAPI backend, machine-learning engine, database and visual observation modules.
+
+```text
+NeuroScreen-AI/
+│
+├── backend/
 │   ├── app/
-│   │   ├── main.py               # FastAPI application & CORS configuration
-│   │   ├── core/                 # App settings, SQLite SQLAlchemy engine, security
-│   │   ├── models/               # SQLAlchemy ORM models (Patient, ScreeningSession, Features, Explanations, Audit)
-│   │   ├── schemas/              # Pydantic v2 schemas for strict data contracts
-│   │   ├── services/             # Screening, patient, and ML Bridge services
-│   │   └── api/v1/endpoints/     # REST endpoints (health, patients, screenings, multimodal, explainability)
-│   ├── tests/                    # Pytest test suite for API & ML verification
-│   ├── requirements.txt          # Backend dependencies
-│   ├── run.py                    # Local development runner
-│   └── seed.py                   # Baseline research data seed script
+│   │   ├── api/                 # REST API endpoints
+│   │   ├── core/                # Configuration, security and database setup
+│   │   ├── models/              # Database models
+│   │   ├── schemas/             # Request and response validation
+│   │   ├── services/            # Application and screening services
+│   │   └── main.py              # FastAPI application
+│   ├── tests/                   # Backend and API tests
+│   ├── requirements.txt         # Python dependencies
+│   └── run.py                   # Backend startup
 │
-├── ml_engine/                    # Machine Learning & Explainability subsystem
-│   ├── config.py                 # 24 standardized multimodal biomarker definitions & normative baselines
-│   ├── interfaces/               # BaseMultimodalModel, BaseFeaturePipeline, BaseExplainer
-│   ├── pipelines/                # Behavioral, Visual Gaze, and Audio Prosody extraction pipelines
-│   ├── models/                   # Random Forest, XGBoost, CatBoost, PyTorch Deep Fusion Network
-│   ├── explainability/           # SHAP and LIME explanation engines
-│   ├── registry/                 # Central ModelRegistry for dynamic discovery
-│   ├── weights/                  # Directory for clinical model checkpoints (.joblib, .json, .bin, .pt)
-│   ├── datasets/                 # Reference evaluation datasets
-│   └── requirements.txt          # ML engine dependencies
+├── frontend/
+│   ├── src/
+│   │   ├── components/          # Reusable UI components
+│   │   ├── pages/               # Application pages
+│   │   ├── services/            # Backend API communication
+│   │   ├── i18n/                # Multilingual support
+│   │   └── types/               # TypeScript types
+│   ├── public/                  # Static frontend assets
+│   ├── package.json             # Frontend dependencies
+│   └── vite.config.ts           # Vite configuration
 │
-└── frontend/                     # React + Vite + TypeScript application
-    ├── src/
-    │   ├── components/
-    │   │   ├── ui/               # shadcn-styled buttons, cards, badges, progress bars, alerts
-    │   │   ├── layout/           # Navbar, footer, status indicators
-    │   │   ├── screening/        # Multimodal wizard, preset loader, behavioral/gaze/acoustic forms
-    │   │   └── explainability/   # Interactive SHAP waterfall chart, LIME feature bar, modality breakdown
-    │   ├── pages/                # Dashboard, ScreeningWizard, ResultsDetail, PatientsView, ResearchBasis
-    │   ├── services/             # API client connecting to FastAPI backend
-    │   ├── types/                # TypeScript interfaces
-    │   └── lib/                  # Utility formatting functions
-    ├── package.json
-    ├── tailwind.config.js
-    └── vite.config.ts
+├── ml_engine/
+│   ├── datasets/                # Research and training datasets
+│   ├── weights/                 # Local model artifacts
+│   ├── vision/
+│   │   ├── models/              # Vision model files
+│   │   └── analyzers/           # Visual observation analysis
+│   ├── registry/                # Model registration and loading
+│   ├── explainability/          # SHAP and LIME functionality
+│   └── config.py                # ML configuration
+│
+├── .env.production.example      # Example production configuration
+├── .gitignore                   # Git exclusion rules
+├── Dockerfile                   # Container build configuration
+├── README.md                    # Project documentation
+└── PRIVATE_MODEL_ARTIFACTS_DEPLOYMENT.md
 ```
+
+### Main application workflow
+
+1. **Frontend:** Caregivers or authorized users interact with the assessment website.
+2. **Backend:** FastAPI processes requests, manages records and coordinates assessment workflows.
+3. **Questionnaire ML:** The Q-CHAT-10 stacking ensemble provides age-eligible questionnaire-based screening support.
+4. **Visual analysis:** Video and camera modules process observable behavioural and movement information separately.
+5. **Explainability:** SHAP and LIME provide model explanations where supported.
+6. **Reports:** Assessment information is presented through reports and research dashboards.
+
+**Important:** Model datasets, private weights, database files and sensitive participant media are not included in the public source-code repository.
 
 ---
 
@@ -169,4 +183,6 @@ cd "$HOME/Desktop/neuroscreen ai/frontend"
 npm run build
 ```
 
-Review the test output and build result before reporting successful verification. Passing software tests does not establish clinical validity or diagnostic accuracy.
+Review the test output and build result before reporting successful verification.
+
+Passing software tests demonstrates technical functionality; it does not establish clinical validity or diagnostic accuracy.
