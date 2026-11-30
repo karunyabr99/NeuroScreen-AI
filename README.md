@@ -124,17 +124,6 @@ Keep this Terminal window open while using the application.
 **Important:** Start the backend before using the application. The frontend uses the Vite development proxy to communicate with FastAPI.
 
 
-## 🔬 Integrating Trained ML Checkpoints in the Future
-
-The ML engine is built with clean abstract interfaces (`BaseMultimodalModel`). To mount real trained checkpoints from future clinical trial datasets:
-
-| Model Architecture | Expected Checkpoint File | Checkpoint Directory | Interface Class |
-| :--- | :--- | :--- | :--- |
-| **Random Forest** | `rf_multimodal.joblib` | `ml_engine/weights/` | `RandomForestScreeningModel` |
-| **XGBoost** | `xgb_multimodal.json` | `ml_engine/weights/` | `XGBoostScreeningModel` |
-| **CatBoost** | `catboost_multimodal.bin` | `ml_engine/weights/` | `CatBoostScreeningModel` |
-| **PyTorch Fusion Net** | `pytorch_fusion.pt` | `ml_engine/weights/` | `PyTorchFusionScreeningModel` |
-
 ## 🔬 ML Model Architecture and Future Integration
 
 ### Current questionnaire screening model
